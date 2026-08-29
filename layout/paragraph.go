@@ -479,3 +479,25 @@ func (p *Paragraph) Layout(maxWidth float64) []Line {
 // lineBreakMarker is a sentinel value in the word list that signals a
 // forced line break from a \n character in the source text.
 const lineBreakMarker = "\x00linebreak"
+
+// rtlContext reports whether this paragraph lays out right to left,
+// resolving DirectionAuto from the text the way UAX #9 P2/P3 does.
+func (p *Paragraph) rtlContext() bool {
+	if p.direction == DirectionRTL {
+		return true
+	}
+	if p.direction == DirectionLTR {
+		return false
+	}
+	for _, r := range p.runs {
+		switch paragraphDirection(r.Text, DirectionAuto) {
+		case DirectionRTL:
+			return true
+		case DirectionLTR:
+			if hasStrongDirection(r.Text) {
+				return false
+			}
+		}
+	}
+	return false
+}

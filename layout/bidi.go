@@ -114,6 +114,12 @@ func resolveLineBidi(words []Word, base Direction) ([]Word, Direction) {
 	if ord.Direction() == bidi.RightToLeft {
 		resolved = DirectionRTL
 	}
+	// Ordering.Direction() reports the first run, not the paragraph
+	// level: a right-to-left line that merely opens with a numeral -- a
+	// numbered Farsi heading, "۴. جدول هزینه‌ها" -- comes back
+	// LeftToRight, and the whole line was then laid out from the left
+	// edge. Resolve the paragraph direction from the text instead.
+	resolved = paragraphDirection(lineText, base)
 
 	// Fast path: single LTR run covering the whole line — no reordering.
 	if ord.NumRuns() == 1 {
@@ -136,7 +142,35 @@ func resolveLineBidi(words []Word, base Direction) ([]Word, Direction) {
 	// first collected word lands at the page's left edge.
 	numRuns := ord.NumRuns()
 	visual := make([]Word, 0, len(words))
+	// Logical index of each visual word, so inter-word gaps can be
+	// reassigned after reordering (see respaceVisual below).
+	visualIdx := make([]int, 0, len(words))
 	placed := make(map[int]bool, len(words)) // tracks which word indices have been placed
+
+	// Assign every word to exactly one run: the one holding its first
+	// rune. Testing for overlap instead put a word in each run it
+	// touched, so which run "won" depended on traversal order — a line
+	// of standalone Arabic-Indic numerals and operators
+	// ("۳ + ۴ = ۷") had its digits collected into one cluster and its
+	// operators into another.
+	wordRun := make([]int, len(words))
+	for i := range wordRun {
+		wordRun[i] = -1
+	}
+	for ri := 0; ri < numRuns; ri++ {
+		r := ord.Run(ri)
+		rStart, rEnd := r.Pos()
+		for wi, sp := range spans {
+			if inlineAt[wi] || wordRun[wi] >= 0 {
+				continue
+			}
+			// Run.Pos() is inclusive at both ends -- a single-rune run
+			// reports [0,0] -- while spans are half-open.
+			if sp.end > sp.start && sp.start >= rStart && sp.start <= rEnd {
+				wordRun[wi] = ri
+			}
+		}
+	}
 
 	runStart, runEnd, runStep := 0, numRuns, 1
 	if resolved == DirectionRTL {
@@ -145,51 +179,69 @@ func resolveLineBidi(words []Word, base Direction) ([]Word, Direction) {
 
 	for ri := runStart; ri != runEnd; ri += runStep {
 		run := ord.Run(ri)
-		rStart, rEnd := run.Pos()
 		runDir := run.Direction()
 
 		// Collect indices of text words that overlap this run's rune range.
 		var indices []int
-		for wi, sp := range spans {
+		for wi := range spans {
 			if inlineAt[wi] {
 				continue
 			}
-			if sp.end > rStart && sp.start < rEnd {
+			if wordRun[wi] == ri {
 				indices = append(indices, wi)
 			}
 		}
 
+		// A word that straddles a run boundary overlaps both runs, and
+		// without this guard it is appended once per run and painted
+		// twice: "(۹٪)" between two Farsi words came out as
+		// "(۹٪) (۹٪)". Keep the first placement in visual traversal
+		// order and skip the rest.
 		if runDir == bidi.RightToLeft {
 			for j := len(indices) - 1; j >= 0; j-- {
 				wi := indices[j]
+				if placed[wi] {
+					continue
+				}
 				w := words[wi]
-				w.Text = mirrorBrackets(w.Text)
+				if !enclosesStrongLTR(w.Text) {
+					w.Text = mirrorBrackets(w.Text)
+				}
 				// Attach any inline-block words that immediately preceded
 				// this text word in logical order (they travel with it).
 				for ib := wi - 1; ib >= 0 && inlineAt[ib] && !placed[ib]; ib-- {
 					visual = append(visual, words[ib])
+					visualIdx = append(visualIdx, ib)
 					placed[ib] = true
 				}
 				visual = append(visual, w)
+				visualIdx = append(visualIdx, wi)
 				placed[wi] = true
 				// Attach trailing inline-blocks.
 				for ib := wi + 1; ib < len(words) && inlineAt[ib] && !placed[ib]; ib++ {
 					visual = append(visual, words[ib])
+					visualIdx = append(visualIdx, ib)
 					placed[ib] = true
 				}
 			}
 		} else {
 			for _, wi := range indices {
+				if placed[wi] {
+					continue
+				}
 				// Attach preceding inline-blocks.
 				for ib := wi - 1; ib >= 0 && inlineAt[ib] && !placed[ib]; ib-- {
 					visual = append(visual, words[ib])
+					visualIdx = append(visualIdx, ib)
 					placed[ib] = true
 				}
 				visual = append(visual, words[wi])
+				visualIdx = append(visualIdx, wi)
 				placed[wi] = true
 				// Attach trailing inline-blocks.
 				for ib := wi + 1; ib < len(words) && inlineAt[ib] && !placed[ib]; ib++ {
 					visual = append(visual, words[ib])
+					visualIdx = append(visualIdx, ib)
 					placed[ib] = true
 				}
 			}
@@ -204,6 +256,7 @@ func resolveLineBidi(words []Word, base Direction) ([]Word, Direction) {
 		}
 	}
 
+	respaceVisual(visual, visualIdx, words)
 	return visual, resolved
 }
 
@@ -402,6 +455,36 @@ var bidiMirrorMap = map[rune]rune{
 	'\u203A': '\u2039', // › → ‹
 }
 
+// enclosesStrongLTR reports whether s holds a strong left-to-right
+// character, which stands in for UAX #9 rule N0 on bracket pairs.
+//
+// x/text does not implement BD16 (golang/go#72089), so a bracket around
+// Latin inside an RTL paragraph resolves to R and L4 then mirrors it:
+// "(Docker)" painted as ")Docker(". With N0 the pair would take the
+// direction of the strong text it encloses and never be mirrored.
+// Checking the word for strong LTR content reaches the same answer for
+// the case that actually occurs in Farsi documents — a parenthesised
+// English term — without a full BD16 implementation. Digits are AN, not
+// strong, so "(۹٪)" still mirrors correctly.
+func enclosesStrongLTR(s string) bool {
+	hasBracket := false
+	for _, r := range s {
+		if _, ok := bidiMirrorMap[r]; ok {
+			hasBracket = true
+			break
+		}
+	}
+	if !hasBracket {
+		return false
+	}
+	for _, r := range s {
+		if props, _ := bidi.LookupRune(r); props.Class() == bidi.L {
+			return true
+		}
+	}
+	return false
+}
+
 // mirrorBrackets substitutes mirrored bracket characters in s per
 // UAX #9 rule L4. Called on words within RTL runs so that e.g. "("
 // renders as ")" when the visual direction is right-to-left.
@@ -427,4 +510,127 @@ func mirrorBrackets(s string) string {
 		}
 	}
 	return sb.String()
+}
+
+// respaceVisual reassigns inter-word spacing after bidi reordering.
+//
+// SpaceAfter belongs to the gap between two words, but it is stored on
+// the logically earlier one. Reversing a right-to-left run therefore
+// carries every gap to the wrong side. It goes unnoticed while all the
+// gaps are one space wide; it shows the moment they differ, which is
+// what glueAdjacentRuns does at an inline boundary: "با <b>تأکید</b>»"
+// lost the space before the bold and gained one after it.
+//
+// For each adjacent visual pair, the gap is whichever of the two comes
+// first in logical order — that is the word the space was recorded on.
+func respaceVisual(visual []Word, visualIdx []int, words []Word) {
+	if len(visual) != len(visualIdx) {
+		return
+	}
+	spacing := make([]float64, len(visual))
+	for i := 0; i+1 < len(visual); i++ {
+		a, b := visualIdx[i], visualIdx[i+1]
+		if a > b {
+			a = b
+		}
+		if a >= 0 && a < len(words) {
+			spacing[i] = words[a].SpaceAfter
+		}
+	}
+	if n := len(visual); n > 0 {
+		spacing[n-1] = visual[n-1].SpaceAfter
+	}
+	for i := range visual {
+		visual[i].SpaceAfter = spacing[i]
+	}
+}
+
+// paragraphDirection implements UAX #9 rules P2 and P3: the direction of
+// a paragraph is that of its first strong character, and the base
+// direction is only the fallback when the text has none.
+//
+// base is a fallback rather than an override, which is what
+// bidi.DefaultDirection means: Hebrew set to direction:ltr still lays
+// out right-to-left.
+func paragraphDirection(text string, base Direction) Direction {
+	for _, r := range text {
+		props, _ := bidi.LookupRune(r)
+		switch props.Class() {
+		case bidi.L:
+			return DirectionLTR
+		case bidi.R, bidi.AL:
+			return DirectionRTL
+		}
+	}
+	if base == DirectionRTL {
+		return DirectionRTL
+	}
+	return DirectionLTR
+}
+
+// splitTrailingNeutrals peels sentence punctuation off the end of a
+// left-to-right word so the bidi pass can place it on its own.
+//
+// Inside a right-to-left paragraph a trailing neutral takes the
+// paragraph direction and belongs at the far left of the line, but while
+// it stays glued to the Latin word it is painted at that word's right
+// edge -- "متن با CamelCase و snake_case." left the stop stranded in the
+// middle of the line. splitMixedBidiWord does not fire here: a Latin
+// word plus a neutral has neither a script nor a strong-direction
+// transition.
+//
+// Brackets are deliberately not included. A closing bracket belongs to
+// the pair, not to the sentence, and moving it breaks "func(x)".
+func splitTrailingNeutrals(w Word) []Word {
+	if w.InlineBlock != nil {
+		return nil
+	}
+	runes := []rune(w.Text)
+	if len(runes) < 2 {
+		return nil
+	}
+	hasL := false
+	for _, r := range runes {
+		if props, _ := bidi.LookupRune(r); props.Class() == bidi.L {
+			hasL = true
+			break
+		}
+	}
+	if !hasL {
+		return nil
+	}
+	i := len(runes)
+	for i > 0 && isSentenceNeutral(runes[i-1]) {
+		i--
+	}
+	if i == 0 || i == len(runes) {
+		return nil
+	}
+	head, tail := w, w
+	head.Text = string(runes[:i])
+	head.SpaceAfter = 0 // only the last sub-word carries the inter-word gap
+	tail.Text = string(runes[i:])
+	return []Word{head, tail}
+}
+
+func isSentenceNeutral(r rune) bool {
+	switch r {
+	case '.', ',', ';', ':', '!', '?', '\u060c', '\u061b', '\u061f', '\u2026':
+		return true
+	default:
+		return false
+	}
+}
+
+// hasStrongDirection reports whether the text carries any strong
+// directional character, so an all-neutral run does not decide a
+// paragraph's direction on its own.
+func hasStrongDirection(text string) bool {
+	for _, r := range text {
+		switch props, _ := bidi.LookupRune(r); props.Class() {
+		case bidi.L, bidi.R, bidi.AL:
+			return true
+		}
+	}
+	return false
 }
