@@ -5,3 +5,25 @@ Dependencies:
 
 - golang.org/x/image (BSD-3-Clause)
 - golang.org/x/net (BSD-3-Clause)
+
+------------------------------------------------------------------------
+
+This distribution is a modified fork of Folio.
+
+Modifications Copyright 2026 Ali Pouladkhan
+Licensed under the Apache License, Version 2.0 (the same terms).
+
+Changed files, per Apache License 2.0 section 4(b):
+
+- layout/bidi.go          right-to-left line ordering, spacing, bracket pairs
+- layout/paragraph.go     paragraph direction resolution helper
+- layout/paragraph_measure.go  word splitting around shaped Arabic runs
+- layout/paragraph_break.go    route Arabic through the glyph shaper
+- layout/arabic_gid.go    added: Arabic shaping to glyph IDs in visual order
+- layout/draw.go          emit the per-glyph ToUnicode mapping when present
+- layout/element.go       Word carries the source rune behind each glyph
+- layout/list.go          right-to-left list item and marker alignment
+- layout/table.go         right-to-left table cell x for unequal columns
+- font/embed.go           added: EncodeGIDsMapped
+
+See RTL-FORK.md for the reasoning behind each change.

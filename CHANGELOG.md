@@ -7,6 +7,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## [0.10.1-rtl.1] - 2026-08-29
+
+Fork release. Makes Arabic-script text render correctly; no other
+behaviour changes.
+
+### Fixed
+
+- Arabic words rendered with their letters reversed. Arabic is now shaped
+  to glyph IDs in visual order through the font's own GSUB, the way
+  Devanagari already was, instead of the fontless Presentation Forms-B
+  table. `ShapeArabicWithFont` previously had no callers.
+- Paragraph direction was read from `Ordering.Direction()`, which reports
+  the first run rather than the paragraph level, so a right-to-left line
+  opening with a numeral laid out from the left edge. Now resolved per
+  UAX #9 P2/P3, with the caller's direction as a fallback.
+- A word overlapping two bidi runs was painted once per run.
+- `Run.Pos()` is inclusive at both ends; the run/word mapping treated it
+  as half-open.
+- Inter-word spacing was carried to the wrong side when a right-to-left
+  run was reversed, visible wherever two gaps differ.
+- A bracket pair around Latin inside Arabic was mirrored, because x/text
+  does not implement rule N0 (golang/go#72089).
+- Trailing sentence punctuation on a Latin word stayed glued to it inside
+  a right-to-left paragraph instead of moving to the line's far side.
+- Numbers were torn apart before shaping, stranding the separator.
+- Right-to-left list items were laid out at the left margin.
+- Right-to-left table cells drifted off their text when column widths
+  differed.
+- The ToUnicode CMap mapped every glyph of a shaped run to the word's
+  first rune, so `الف` extracted as `ااا`.
+
+### Added
+
+- `layout.ShapeArabicWithEmbedded` — Arabic shaping to glyph IDs.
+- `font.EmbeddedFont.EncodeGIDsMapped` — per-glyph ToUnicode mapping.
+- A 42-line right-to-left reading-order conformance test.
+
 ## [0.10.1] - 2026-08-14
 
 Hardening release: signature verification is now chain-aware with an

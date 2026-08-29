@@ -1,4 +1,20 @@
-# Folio
+# Folio (RTL fork)
+
+> **This is a fork of [carlos7ags/folio](https://github.com/carlos7ags/folio)
+> that makes Arabic-script text render correctly.**
+>
+> Upstream orders whole *words* for right-to-left but paints each word's
+> runes left to right, so every Arabic or Persian word renders with its
+> letters reversed — `الف` paints as `ﻒﻟﺍ`. Arabic was also the only complex
+> script still on the rune path: `ShapeArabicWithFont`, the GSUB-aware entry
+> point, had no callers.
+>
+> This branch gives Arabic the same glyph pipeline Devanagari already had and
+> fixes nine further ordering defects. See **[RTL-FORK.md](RTL-FORK.md)** for
+> what changed, why, and how it is verified.
+>
+> Everything else is upstream's, unchanged. Non-Arabic rendering is
+> untouched and upstream's full test suite passes.
 
 A PDF library for Go — layout engine, HTML to PDF, text shaping for
 left-to-right, right-to-left, Indic, and CJK scripts, redaction, forms,
