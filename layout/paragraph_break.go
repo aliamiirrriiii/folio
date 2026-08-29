@@ -32,6 +32,23 @@ func shapeAndMeasureWord(w *Word, run TextRun, measurer font.TextMeasurer) {
 	// EmbeddedFont runs that expose GSUB; otherwise we fall through
 	// to the rune-based path so fonts without Indic tables still
 	// render (if imperfectly) via the ordinary MeasureString.
+	// Arabic path: shape to glyph IDs in visual order. The rune path
+	// below returns Presentation Forms in logical order, which the
+	// drawing code then paints left to right — every Arabic word came
+	// out reversed. Falls through when the font cannot cover the run.
+	if w.Embedded != nil {
+		if gids, src, ok := ShapeArabicWithEmbedded(origText, w.Embedded); ok {
+			w.GIDs = gids
+			w.GIDRunes = src
+			w.Width = w.Embedded.MeasureGIDs(gids, run.FontSize)
+			if run.LetterSpacing != 0 && len(gids) > 1 {
+				w.Width += run.LetterSpacing * float64(len(gids)-1)
+			}
+			w.OriginalText = origText
+			return
+		}
+	}
+
 	if w.Embedded != nil {
 		if sc := indicScriptOfWord(origText); sc != ScriptCommon {
 			if gids, ok := ShapeIndicWithEmbedded(origText, w.Embedded, sc); ok {

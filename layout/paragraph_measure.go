@@ -377,7 +377,19 @@ func (p *Paragraph) measureWords(maxWidth float64) ([]Word, float64) {
 				BackgroundColor: run.BackgroundColor,
 				LineBreak:       nextLineBreak,
 			}
-			if subs := splitMixedBidiWord(word); subs != nil {
+			subs := splitMixedBidiWord(word)
+			// Only in a right-to-left paragraph. There the trailing
+			// neutral takes the paragraph direction and belongs at the
+			// far left; in a left-to-right one it already sits where it
+			// should, and splitting would put "Hello ," in the text
+			// stream for no gain.
+			if subs == nil && p.rtlContext() {
+				subs = splitTrailingNeutrals(word)
+			}
+			if ArabicShapesWholeWord(word.Text, word.Embedded) {
+				subs = nil
+			}
+			if subs != nil {
 				for si, sub := range subs {
 					shapeAndMeasureWord(&sub, run, measurer)
 					if si == 0 {

@@ -99,6 +99,28 @@ func (ef *EmbeddedFont) EncodeGIDs(gids []uint16, originalText string) []byte {
 	return buf
 }
 
+// EncodeGIDsMapped is EncodeGIDs with an explicit glyph-to-rune
+// mapping: runes[i] is the source character behind gids[i]. Shapers
+// that reorder or substitute glyphs know this correspondence and lose
+// it by the time EncodeGIDs sees only the word text, which is why that
+// function has to fall back to one representative rune for the whole
+// run. A correct ToUnicode CMap is what makes extracted text and
+// search match what the page shows.
+func (ef *EmbeddedFont) EncodeGIDsMapped(gids []uint16, runes []rune) []byte {
+	buf := make([]byte, 0, len(gids)*2)
+	for i, gid := range gids {
+		if _, ok := ef.usedGlyphs[gid]; !ok {
+			var src rune
+			if i < len(runes) {
+				src = runes[i]
+			}
+			ef.usedGlyphs[gid] = src
+		}
+		buf = append(buf, byte(gid>>8), byte(gid&0xFF))
+	}
+	return buf
+}
+
 // MeasureGIDs returns the width of a shaper-produced glyph ID stream
 // in PDF points at the given font size. Unlike MeasureString, this
 // does not walk grapheme clusters — the Indic shaper has already

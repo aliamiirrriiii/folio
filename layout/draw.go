@@ -318,7 +318,11 @@ func drawWordEmbedded(stream *content.Stream, word Word) {
 			drawShapedGIDsCursive(stream, word)
 			return
 		}
-		stream.ShowTextHex(word.Embedded.EncodeGIDs(word.GIDs, word.OriginalText))
+		if len(word.GIDRunes) > 0 {
+			stream.ShowTextHex(word.Embedded.EncodeGIDsMapped(word.GIDs, word.GIDRunes))
+		} else {
+			stream.ShowTextHex(word.Embedded.EncodeGIDs(word.GIDs, word.OriginalText))
+		}
 		return
 	}
 	if markPositioningEligible(word) {

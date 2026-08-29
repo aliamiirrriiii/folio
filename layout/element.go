@@ -292,6 +292,12 @@ type Line struct {
 type Word struct {
 	Text  string
 	Width float64
+	// GIDRunes holds the source rune behind each entry of GIDs, in the
+	// same order. EncodeGIDs otherwise maps every glyph in the run to
+	// the first rune of the word, which makes the ToUnicode CMap say
+	// "ااا" for الف -- fine for the /ActualText path, useless for
+	// pdftotext, search indexes, and viewers that ignore marked content.
+	GIDRunes []rune
 	// Font info needed by the renderer to emit Tf/Tj operators.
 	Font            *font.Standard
 	Embedded        *font.EmbeddedFont
