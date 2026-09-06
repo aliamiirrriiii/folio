@@ -62,8 +62,28 @@ func drawTextLine(ctx DrawContext, words []Word, x, baselineY, maxWidth float64,
 			consumed := applyKashidaJustification(words, kashidaSlack)
 			totalWordWidth += consumed
 		}
-		gaps := float64(len(words) - 1)
-		extraSpace = (maxWidth - totalWordWidth) / gaps
+		// Only a real gap stretches. A word cut at a script or bidi
+		// boundary, or punctuation peeled off the word it follows, sits
+		// at SpaceAfter 0, and sharing the slack out over those gaps too
+		// pulled "(Know-How)،" apart while the spaces around it barely
+		// moved.
+		gaps := 0.0
+		for i := 0; i < len(words)-1; i++ {
+			if words[i].SpaceAfter > 0 {
+				gaps++
+			}
+		}
+		if gaps > 0 {
+			extraSpace = (maxWidth - totalWordWidth - naturalGaps) / gaps
+		}
+	}
+	// gapAfter is the space between a word and the next one on the line:
+	// its own SpaceAfter, plus the justification share when it has one.
+	gapAfter := func(w Word) float64 {
+		if w.SpaceAfter > 0 {
+			return w.SpaceAfter + extraSpace
+		}
+		return 0
 	}
 
 	// First pass: draw highlight backgrounds behind words that have BackgroundColor.
@@ -104,11 +124,7 @@ func drawTextLine(ctx DrawContext, words []Word, x, baselineY, maxWidth float64,
 				highlightW := word.Width
 				if i < len(words)-1 && words[i+1].BackgroundColor != nil &&
 					*words[i+1].BackgroundColor == *word.BackgroundColor {
-					if align == AlignJustify && !isLast {
-						highlightW += extraSpace
-					} else {
-						highlightW += word.SpaceAfter
-					}
+					highlightW += gapAfter(word)
 				}
 
 				ctx.Stream.SaveState()
@@ -120,11 +136,7 @@ func drawTextLine(ctx DrawContext, words []Word, x, baselineY, maxWidth float64,
 
 			var advance float64
 			if i < len(words)-1 {
-				if align == AlignJustify && !isLast {
-					advance = word.Width + extraSpace
-				} else {
-					advance = word.Width + word.SpaceAfter
-				}
+				advance = word.Width + gapAfter(word)
 			}
 			bgX += advance
 		}
@@ -202,11 +214,7 @@ func drawTextLine(ctx DrawContext, words []Word, x, baselineY, maxWidth float64,
 		// Compute the advance to the next word (used for spacing and underline extension).
 		var advance float64
 		if i < len(words)-1 {
-			if align == AlignJustify && !isLast {
-				advance = word.Width + extraSpace
-			} else {
-				advance = word.Width + word.SpaceAfter
-			}
+			advance = word.Width + gapAfter(word)
 		}
 
 		if word.Decoration != DecorationNone {
