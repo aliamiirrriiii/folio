@@ -229,8 +229,17 @@ func (p *Paragraph) PlanLayout(area LayoutArea) LayoutPlan {
 		if resolvedDir == DirectionRTL && !p.alignSet {
 			effectiveAlign = AlignRight
 		}
-		if p.textAlignLastSet && (info.isLast || i == splitIdx-1) {
+		lastLine := info.isLast || i == splitIdx-1
+		if p.textAlignLastSet && lastLine {
 			effectiveAlign = p.textAlignLast
+		}
+		// A justified line that is not stretched sits at the start edge
+		// (CSS text-align-last: auto), and for a right-to-left paragraph
+		// the start edge is the right one. Falling through to the
+		// default offset put the last line of every justified Persian
+		// paragraph against the left margin.
+		if effectiveAlign == AlignJustify && lastLine && resolvedDir == DirectionRTL {
+			effectiveAlign = AlignRight
 		}
 		alignOffset := 0.0
 		switch effectiveAlign {

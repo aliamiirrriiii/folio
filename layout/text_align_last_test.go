@@ -109,3 +109,52 @@ func TestParagraphTextAlignLastSingleLine(t *testing.T) {
 		t.Errorf("single line: expected AlignCenter, got %v", lines[0].Align)
 	}
 }
+
+// A justified paragraph leaves its last line unstretched at the start
+// edge, and for a right-to-left paragraph the start edge is the right
+// one. The last line of every justified Persian paragraph used to sit at
+// the left margin under lines that ended flush right.
+func TestJustifiedRTLParagraphEndsAtTheRightMargin(t *testing.T) {
+	p := NewParagraph(
+		"שלום עולם שלום עולם "+
+			"שלום עולם שלום עולם שלום",
+		font.Helvetica, 12,
+	)
+	p.SetAlign(AlignJustify)
+	p.SetDirection(DirectionRTL)
+
+	const width = 120.0
+	plan := p.PlanLayout(LayoutArea{Width: width, Height: 500})
+	if len(plan.Blocks) < 2 {
+		t.Fatalf("expected the paragraph to wrap, got %d lines", len(plan.Blocks))
+	}
+	last := plan.Blocks[len(plan.Blocks)-1]
+	if last.Width >= width-1 {
+		t.Fatalf("last line is full width (%v); the test needs a short one", last.Width)
+	}
+	if got := last.X + last.Width; got < width-0.01 || got > width+0.01 {
+		t.Errorf("last line spans %v..%v, want it to end at the right margin %v", last.X, got, width)
+	}
+	for i, b := range plan.Blocks[:len(plan.Blocks)-1] {
+		if b.X != 0 {
+			t.Errorf("justified line %d starts at %v, want 0", i, b.X)
+		}
+	}
+}
+
+// text-align-last still wins over that default.
+func TestJustifiedRTLParagraphHonoursTextAlignLast(t *testing.T) {
+	p := NewParagraph(
+		"שלום עולם שלום עולם "+
+			"שלום עולם שלום עולם שלום",
+		font.Helvetica, 12,
+	)
+	p.SetAlign(AlignJustify)
+	p.SetDirection(DirectionRTL)
+	p.SetTextAlignLast(AlignLeft)
+
+	plan := p.PlanLayout(LayoutArea{Width: 120, Height: 500})
+	if last := plan.Blocks[len(plan.Blocks)-1]; last.X != 0 {
+		t.Errorf("text-align-last: left was overridden; last line starts at %v", last.X)
+	}
+}
