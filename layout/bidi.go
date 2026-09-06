@@ -558,14 +558,28 @@ func respaceVisual(visual []Word, visualIdx []int, words []Word) {
 	}
 }
 
-// paragraphDirection implements UAX #9 rules P2 and P3: the direction of
-// a paragraph is that of its first strong character, and the base
-// direction is only the fallback when the text has none.
+// paragraphDirection is the paragraph embedding direction the words were
+// ordered for, which has to be the one x/text used or the runs are
+// walked from the wrong end.
 //
-// base is a fallback rather than an override, which is what
-// bidi.DefaultDirection means: Hebrew set to direction:ltr still lays
-// out right-to-left.
+// An explicit right-to-left base is that direction: despite its doc
+// comment, bidi.DefaultDirection(RightToLeft) hands x/text an embedding
+// level of 1 and rules P2/P3 never run — the CSS meaning of
+// direction:rtl. Resolving the same line from its first strong
+// character instead disagreed with the ordering whenever a Farsi
+// paragraph opened with a Latin word: "NDA: متن" walked RTL runs in LTR
+// order and painted the colon at the far right with "NDA" at the far
+// left.
+//
+// For every other base x/text does run P2 and P3, so the direction is
+// that of the first strong character and base is only the fallback
+// when the text has none. That includes an explicit left-to-right
+// base, for which x/text offers no override: Hebrew set to
+// direction:ltr still lays out right to left.
 func paragraphDirection(text string, base Direction) Direction {
+	if base == DirectionRTL {
+		return DirectionRTL
+	}
 	for _, r := range text {
 		props, _ := bidi.LookupRune(r)
 		switch props.Class() {

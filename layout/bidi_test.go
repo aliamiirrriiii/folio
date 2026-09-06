@@ -4,6 +4,7 @@
 package layout
 
 import (
+	"strings"
 	"testing"
 )
 
@@ -400,5 +401,31 @@ func TestBidiNumbersInRTL(t *testing.T) {
 	// Visual: עולם 42 שלום
 	if got[0] != painted(words[2].Text) || got[1] != "42" || got[2] != painted(words[0].Text) {
 		t.Errorf("visual order: got %v, want [עולם, 42, שלום]", got)
+	}
+}
+
+// An explicit right-to-left paragraph reads right to left even when its
+// first strong character is Latin: that is what dir="rtl" means, and
+// what x/text does with DefaultDirection(RightToLeft). Resolving the
+// line from its first strong character instead walked those runs from
+// the wrong end — "RTL" landed at the far left with its colon at the
+// far right. Under dir="auto" the same line is a Latin paragraph.
+func TestExplicitRTLParagraphOpeningWithLatinKeepsItAtTheRight(t *testing.T) {
+	line := "RTL: (سهامی خاص) [متن] پ) اطلاعاتی"
+
+	visual, dir := resolveLineBidi(wordsOf(line), DirectionRTL)
+	if dir != DirectionRTL {
+		t.Fatalf("explicit rtl: direction %v, want RTL", dir)
+	}
+	if page := string(pageOrderOf(visual)); !strings.HasSuffix(page, ":RTL") {
+		t.Errorf("explicit rtl: page shows %q, want the Latin word at the right edge with its colon to its left", page)
+	}
+
+	visual, dir = resolveLineBidi(wordsOf(line), DirectionAuto)
+	if dir != DirectionLTR {
+		t.Fatalf("auto: direction %v, want LTR", dir)
+	}
+	if page := string(pageOrderOf(visual)); !strings.HasPrefix(page, "RTL:") {
+		t.Errorf("auto: page shows %q, want the Latin word at the left edge", page)
 	}
 }
