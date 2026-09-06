@@ -70,3 +70,23 @@ func TestShapeArabicWithEmbeddedDeclinesNonArabic(t *testing.T) {
 		t.Fatal("must decline without a font")
 	}
 }
+
+// The same blocks, applied to the string itself, for a word that never
+// reached the shaper.
+func TestReverseVisualKeepsNumbersAndMarks(t *testing.T) {
+	cases := map[string]string{
+		"[...]،": "،]...[",
+		"«...»":  "»...«",
+		"ماده12": "12هدام",
+		"۱۴۰۴":   "۱۴۰۴",
+		"1.5":    "1.5",
+		"مُح":    "حمُ",
+		"-":      "-",
+		"":       "",
+	}
+	for in, want := range cases {
+		if got := reverseVisual(in); got != want {
+			t.Errorf("reverseVisual(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

@@ -362,6 +362,14 @@ func applyKashidaJustification(words []Word, slack float64) float64 {
 		if w.InlineBlock != nil || w.Embedded == nil {
 			continue
 		}
+		// A shaped word is painted from GIDs, so a tatweel written into
+		// Text never reaches the page — only the Width grew, and the
+		// line opened a blank gap where the stretch should have been.
+		// A word already in visual order would take the tatweel on the
+		// wrong side of every join.
+		if len(w.GIDs) > 0 || w.VisualOrder {
+			continue
+		}
 		if !wordIsArabic(w.Text) {
 			continue
 		}

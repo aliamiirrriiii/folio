@@ -171,38 +171,7 @@ func arabicGlyphFor(runes []rune, i int, r rune, face font.Face) (uint16, bool) 
 // blocks are reversed. A combining mark travels with the letter it
 // sits on rather than becoming its own block.
 func reorderArabicVisual(runes []rune, gids []uint16) ([]uint16, []rune) {
-	type block struct{ start, end int } // half-open, in rune indices
-	var blocks []block
-
-	for i := 0; i < len(runes); {
-		if isArabicDigitRune(runes[i]) {
-			j := i + 1
-			for j < len(runes) {
-				if isArabicDigitRune(runes[j]) {
-					j++
-					continue
-				}
-				// A separator only stays in the number when a digit
-				// follows it; a trailing ٪ or ، belongs to the RTL flow.
-				if isNumberSeparator(runes[j]) && j+1 < len(runes) && isArabicDigitRune(runes[j+1]) {
-					j += 2
-					continue
-				}
-				break
-			}
-			blocks = append(blocks, block{i, j})
-			i = j
-			continue
-		}
-		// One base plus its combining marks.
-		j := i + 1
-		for j < len(runes) && getJoiningType(runes[j]) == jtTransparent {
-			j++
-		}
-		blocks = append(blocks, block{i, j})
-		i = j
-	}
-
+	blocks := visualBlocks(runes)
 	out := make([]uint16, 0, len(gids))
 	src := make([]rune, 0, len(gids))
 	for i := len(blocks) - 1; i >= 0; i-- {
@@ -210,6 +179,73 @@ func reorderArabicVisual(runes []rune, gids []uint16) ([]uint16, []rune) {
 		src = append(src, runes[blocks[i].start:blocks[i].end]...)
 	}
 	return out, src
+}
+
+// reverseVisual is reorderArabicVisual for a word that never reached
+// the glyph shaper: the same blocks, reversed in the string itself.
+func reverseVisual(s string) string {
+	runes := []rune(s)
+	if len(runes) < 2 {
+		return s
+	}
+	blocks := visualBlocks(runes)
+	out := make([]rune, 0, len(runes))
+	for i := len(blocks) - 1; i >= 0; i-- {
+		out = append(out, runes[blocks[i].start:blocks[i].end]...)
+	}
+	return string(out)
+}
+
+// runeBlock is a half-open range of rune indices that stays in logical
+// order when the word around it is reversed.
+type runeBlock struct{ start, end int }
+
+// visualBlocks cuts runes into the units reorderArabicVisual reverses:
+// a run of digits with its inner separators, or one base with its
+// combining marks. Both ASCII and Arabic-Indic digits count — EN and AN
+// alike read left to right, and ماده12 was painting as ماده21.
+func visualBlocks(runes []rune) []runeBlock {
+	var blocks []runeBlock
+	for i := 0; i < len(runes); {
+		if isDigitRune(runes[i]) {
+			j := i + 1
+			for j < len(runes) {
+				if isDigitRune(runes[j]) {
+					j++
+					continue
+				}
+				// A separator only stays in the number when a digit
+				// follows it; a trailing ٪ or ، belongs to the RTL flow.
+				if isNumberSeparator(runes[j]) && j+1 < len(runes) && isDigitRune(runes[j+1]) {
+					j += 2
+					continue
+				}
+				break
+			}
+			blocks = append(blocks, runeBlock{i, j})
+			i = j
+			continue
+		}
+		// One base plus its combining marks.
+		j := i + 1
+		for j < len(runes) && isCombiningRune(runes[j]) {
+			j++
+		}
+		blocks = append(blocks, runeBlock{i, j})
+		i = j
+	}
+	return blocks
+}
+
+func isDigitRune(r rune) bool {
+	return r >= '0' && r <= '9' || isArabicDigitRune(r)
+}
+
+// isCombiningRune covers the Arabic marks the shaper knows as
+// transparent and every other nonspacing mark, so a word that skipped
+// the shaper keeps its marks on their base too.
+func isCombiningRune(r rune) bool {
+	return getJoiningType(r) == jtTransparent || unicode.Is(unicode.Mn, r) || unicode.Is(unicode.Me, r)
 }
 
 func isArabicDigitRune(r rune) bool {

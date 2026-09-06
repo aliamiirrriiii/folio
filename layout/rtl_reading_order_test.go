@@ -58,6 +58,16 @@ var rtlReadingOrder = []struct{ src, want string }{
 	{"\u0628\u0644\u0647", "\u0628\u0644\u0647"},
 	{"\u06f1\u06f4\u06f0\u06f4", "\u06f4\u06f0\u06f4\u06f1"},
 	{"OK", "KO"},
+	{"\u0634\u0631\u0637 [...] \u062d\u0630\u0641 \u0634\u062f.", "\u0634\u0631\u0637[...]\u062d\u0630\u0641\u0634\u062f."},
+	{"\u0645\u062a\u0646 [...]\u060c \u0627\u062f\u0627\u0645\u0647 \u062f\u0627\u0631\u062f.", "\u0645\u062a\u0646[...]\u060c\u0627\u062f\u0627\u0645\u0647\u062f\u0627\u0631\u062f."},
+	{"\u0645\u0627\u062f\u0647 12 \u0642\u0627\u0646\u0648\u0646 \u0627\u0633\u062a.", "\u0645\u0627\u062f\u064721\u0642\u0627\u0646\u0648\u0646\u0627\u0633\u062a."},
+	{"\u06a9\u062f \u0645\u0627\u062f\u064712 \u0627\u0633\u062a.", "\u06a9\u062f\u0645\u0627\u062f\u064721\u0627\u0633\u062a."},
+	{"\u0628\u0646\u062f (\u0627\u0644\u0641) \u0648 (\u0628) \u0627\u0633\u062a.", "\u0628\u0646\u062f(\u0627\u0644\u0641)\u0648(\u0628)\u0627\u0633\u062a."},
+	{"\u062f\u0627\u0646\u0634\u200c\u0641\u0646\u06cc (Know-How)\u060c \u0627\u0637\u0644\u0627\u0639\u0627\u062a \u0645\u062d\u0631\u0645\u0627\u0646\u0647 \u0627\u0633\u062a.", "\u062f\u0627\u0646\u0634\u200c\u0641\u0646\u06cc(woH-wonK)\u060c\u0627\u0637\u0644\u0627\u0639\u0627\u062a\u0645\u062d\u0631\u0645\u0627\u0646\u0647\u0627\u0633\u062a."},
+	{"\u0639\u0628\u0627\u0631\u062a \u00ab...\u00bb \u062e\u0627\u0644\u06cc \u0627\u0633\u062a.", "\u0639\u0628\u0627\u0631\u062a\u00ab...\u00bb\u062e\u0627\u0644\u06cc\u0627\u0633\u062a."},
+	{"\u0642\u06cc\u0645\u062a 1.5 \u062f\u0631\u0635\u062f \u0634\u062f.", "\u0642\u06cc\u0645\u062a5.1\u062f\u0631\u0635\u062f\u0634\u062f."},
+	{"\u062a\u0628\u0635\u0631\u0647 [\u06f1]: \u0645\u0647\u0645 \u0627\u0633\u062a.", "\u062a\u0628\u0635\u0631\u0647[\u06f1]:\u0645\u0647\u0645\u0627\u0633\u062a."},
+	{"\u06af\u06cc\u0631\u0646\u062f\u0647 (\"Recipient\") \u0645\u06cc\u200c\u0628\u0627\u0634\u062f.", "\u06af\u06cc\u0631\u0646\u062f\u0647(\"tneipiceR\")\u0645\u06cc\u200c\u0628\u0627\u0634\u062f."},
 	{"\u067e\u0627\u06cc\u0627\u0646.", "\u067e\u0627\u06cc\u0627\u0646."},
 }
 
@@ -65,11 +75,15 @@ var rtlReadingOrder = []struct{ src, want string }{
 // for word order, reorderArabicVisual for the glyphs inside a word -- and
 // reads the result back out right to left.
 func readingOrderOf(line string) string {
+	return readingOrderOfWords(wordsOf(line))
+}
+
+// wordsOf mirrors what measureWords does before handing words to bidi,
+// including the guard that keeps an Arabic run whole.
+func wordsOf(line string) []Word {
 	var words []Word
 	for _, f := range strings.Fields(line) {
 		w := Word{Text: f, SpaceAfter: 1}
-		// Mirror what measureWords does before handing words to bidi,
-		// including the guard that keeps an Arabic run whole.
 		arabic := hasArabicScript([]rune(f)) && !hasStrongLTR([]rune(f))
 		if subs := splitMixedBidiWord(w); subs != nil && !arabic {
 			words = append(words, subs...)
@@ -81,27 +95,41 @@ func readingOrderOf(line string) string {
 		}
 		words = append(words, w)
 	}
+	return words
+}
+
+func readingOrderOfWords(words []Word) string {
 	visual, _ := resolveLineBidi(words, DirectionRTL)
+	painted := pageOrderOf(visual)
 	var b strings.Builder
-	for i := len(visual) - 1; i >= 0; i-- {
-		runes := []rune(visual[i].Text)
-		if hasArabicScript(runes) && !hasStrongLTR(runes) {
+	// Painted left to right; reading order walks back the other way.
+	// A combining mark is painted after the letter it sits on, so
+	// walk back by cluster or every harakat lands on the wrong side.
+	for j := len(painted) - 1; j >= 0; j-- {
+		k := j
+		for k > 0 && isCombiningRune(painted[k]) {
+			k--
+		}
+		b.WriteString(string(painted[k : j+1]))
+		j = k
+	}
+	return b.String()
+}
+
+// pageOrderOf is the line as the page shows it, left to right: what the
+// glyph shaper paints for an Arabic word, Text as-is for everything
+// else — which is exactly what draw.go does with a word without GIDs.
+func pageOrderOf(visual []Word) []rune {
+	var painted []rune
+	for _, w := range visual {
+		runes := []rune(w.Text)
+		if !w.VisualOrder && hasArabicScript(runes) && !hasStrongLTR(runes) {
 			_, src := reorderArabicVisual(runes, make([]uint16, len(runes)))
 			runes = src
 		}
-		// Painted left to right; reading order walks back the other way.
-		// A combining mark is painted after the letter it sits on, so
-		// walk back by cluster or every harakat lands on the wrong side.
-		for j := len(runes) - 1; j >= 0; j-- {
-			k := j
-			for k > 0 && getJoiningType(runes[k]) == jtTransparent {
-				k--
-			}
-			b.WriteString(string(runes[k : j+1]))
-			j = k
-		}
+		painted = append(painted, runes...)
 	}
-	return b.String()
+	return painted
 }
 
 // canonBrackets folds each mirrored bracket onto one representative, so
@@ -134,6 +162,44 @@ func TestRTLReadingOrderMatchesChromium(t *testing.T) {
 		want := canonBrackets(strings.Join(strings.Fields(tc.want), ""))
 		if got != want {
 			t.Errorf("line %q\n got  %q\n want %q", tc.src, got, want)
+		}
+	}
+}
+
+// canonBrackets tests where a bracket sits, not which way it faces.
+// This is the other half: on the page every pair, whichever direction
+// the run around it reads, opens on the left and closes on the right —
+// mirroring is what makes "«گزارش»" and "(Docker)" both come out that
+// way. "[...]" mirrored but not reversed painted as "]...[", and the
+// fold above could not see it.
+func TestRTLBracketsFaceTheirContentOnThePage(t *testing.T) {
+	closerOf := map[rune]rune{
+		'(': ')', '[': ']', '{': '}', '<': '>', '\u00ab': '\u00bb', '\u2039': '\u203a',
+	}
+	isCloser := map[rune]bool{}
+	for _, c := range closerOf {
+		isCloser[c] = true
+	}
+	for _, tc := range rtlReadingOrder {
+		visual, _ := resolveLineBidi(wordsOf(tc.src), DirectionRTL)
+		var stack []rune
+		for _, r := range pageOrderOf(visual) {
+			if c, ok := closerOf[r]; ok {
+				stack = append(stack, c)
+				continue
+			}
+			if !isCloser[r] {
+				continue
+			}
+			if len(stack) == 0 || stack[len(stack)-1] != r {
+				t.Errorf("line %q: page shows %q where an opening bracket or nothing belongs\n page %q",
+					tc.src, r, string(pageOrderOf(visual)))
+				break
+			}
+			stack = stack[:len(stack)-1]
+		}
+		if len(stack) > 0 {
+			t.Errorf("line %q: bracket never closed on the page\n page %q", tc.src, string(pageOrderOf(visual)))
 		}
 	}
 }

@@ -4,7 +4,6 @@
 package layout
 
 import (
-	"strings"
 	"testing"
 )
 
@@ -27,6 +26,13 @@ func wordTexts(words []Word) []string {
 	return out
 }
 
+// painted is what resolveLineBidi hands back for a right-to-left word
+// that has no glyph stream: its Text in page order, ready to be painted
+// left to right like every other word.
+func painted(logical string) string {
+	return reverseVisual(logical)
+}
+
 func TestBidiPureHebrew_RTL(t *testing.T) {
 	// Two Hebrew words in logical order. Visual order (left-to-right
 	// on the page) should be reversed for an RTL paragraph.
@@ -37,8 +43,8 @@ func TestBidiPureHebrew_RTL(t *testing.T) {
 	}
 	got := wordTexts(visual)
 	// Visual order: second word first (עולם שלום left-to-right).
-	if got[0] != words[1].Text || got[1] != words[0].Text {
-		t.Errorf("visual order: got %v, want [%q, %q]", got, words[1].Text, words[0].Text)
+	if got[0] != painted(words[1].Text) || got[1] != painted(words[0].Text) {
+		t.Errorf("visual order: got %v, want [%q, %q]", got, painted(words[1].Text), painted(words[0].Text))
 	}
 }
 
@@ -64,7 +70,7 @@ func TestBidiMixed_LTRBase(t *testing.T) {
 		t.Errorf("direction: got %v, want LTR", dir)
 	}
 	got := wordTexts(visual)
-	if got[0] != "Hello" || got[1] != words[1].Text || got[2] != "world" {
+	if got[0] != "Hello" || got[1] != painted(words[1].Text) || got[2] != "world" {
 		t.Errorf("visual order: got %v, want [Hello, שלום, world]", got)
 	}
 }
@@ -79,7 +85,7 @@ func TestBidiMixed_RTLBase(t *testing.T) {
 	}
 	got := wordTexts(visual)
 	// Visual: עולם then Hello then שלום
-	if got[0] != words[2].Text || got[1] != "Hello" || got[2] != words[0].Text {
+	if got[0] != painted(words[2].Text) || got[1] != "Hello" || got[2] != painted(words[0].Text) {
 		t.Errorf("visual order: got %v, want [עולם, Hello, שלום]", got)
 	}
 }
@@ -114,8 +120,11 @@ func TestBidiSingleWord(t *testing.T) {
 	if dir != DirectionRTL {
 		t.Errorf("direction: got %v, want RTL", dir)
 	}
-	if len(visual) != 1 || visual[0].Text != words[0].Text {
-		t.Errorf("single word should pass through unchanged")
+	if len(visual) != 1 || visual[0].Text != painted(words[0].Text) {
+		t.Errorf("single word should come back in page order: got %q", visual[0].Text)
+	}
+	if visual[0].OriginalText != words[0].Text {
+		t.Errorf("the logical text should survive as OriginalText: got %q", visual[0].OriginalText)
 	}
 }
 
@@ -145,9 +154,11 @@ func TestMirrorBracketsAppliedToRTLWords(t *testing.T) {
 	if len(visual) != 1 {
 		t.Fatalf("expected 1 word, got %d", len(visual))
 	}
-	// After mirroring, ( → ) and ) → (
-	if !strings.Contains(visual[0].Text, ")") || visual[0].Text[0] != ')' {
-		t.Errorf("brackets not mirrored: got %q", visual[0].Text)
+	// After mirroring, ( → ) and ) → (; reversed into page order, the
+	// mirrored ")" that opened the word is painted last, on the right.
+	want := "(" + painted("\u05E9\u05DC\u05D5\u05DD") + ")"
+	if visual[0].Text != want {
+		t.Errorf("brackets not mirrored: got %q, want %q", visual[0].Text, want)
 	}
 }
 
@@ -173,10 +184,10 @@ func TestBidiInlineBlockPreserved(t *testing.T) {
 		if w.InlineBlock != nil {
 			foundInline = true
 		}
-		if w.Text == "\u05E9\u05DC\u05D5\u05DD" {
+		if w.Text == painted("\u05E9\u05DC\u05D5\u05DD") {
 			foundShalom = true
 		}
-		if w.Text == "\u05E2\u05D5\u05DC\u05DD" {
+		if w.Text == painted("\u05E2\u05D5\u05DC\u05DD") {
 			foundOlam = true
 		}
 	}
@@ -387,7 +398,7 @@ func TestBidiNumbersInRTL(t *testing.T) {
 	}
 	got := wordTexts(visual)
 	// Visual: עולם 42 שלום
-	if got[0] != words[2].Text || got[1] != "42" || got[2] != words[0].Text {
+	if got[0] != painted(words[2].Text) || got[1] != "42" || got[2] != painted(words[0].Text) {
 		t.Errorf("visual order: got %v, want [עולם, 42, שלום]", got)
 	}
 }

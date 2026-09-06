@@ -40,12 +40,13 @@ func TestParagraphRTLWordOrder(t *testing.T) {
 	if len(words) < 2 {
 		t.Fatalf("expected 2 words, got %d", len(words))
 	}
-	// Visual first word should be the second logical word (עולם).
-	if words[0].Text != "\u05E2\u05D5\u05DC\u05DD" {
-		t.Errorf("first visual word: got %q, want %q", words[0].Text, "\u05E2\u05D5\u05DC\u05DD")
+	// Visual first word should be the second logical word (עולם), each
+	// word in page order.
+	if words[0].Text != painted("\u05E2\u05D5\u05DC\u05DD") {
+		t.Errorf("first visual word: got %q, want %q", words[0].Text, painted("\u05E2\u05D5\u05DC\u05DD"))
 	}
-	if words[1].Text != "\u05E9\u05DC\u05D5\u05DD" {
-		t.Errorf("second visual word: got %q, want %q", words[1].Text, "\u05E9\u05DC\u05D5\u05DD")
+	if words[1].Text != painted("\u05E9\u05DC\u05D5\u05DD") {
+		t.Errorf("second visual word: got %q, want %q", words[1].Text, painted("\u05E9\u05DC\u05D5\u05DD"))
 	}
 }
 
@@ -117,13 +118,13 @@ func TestParagraphMixedBidiInRTL(t *testing.T) {
 	if len(words) < 3 {
 		t.Fatalf("expected 3 words, got %d", len(words))
 	}
-	if words[0].Text != "\u05E2\u05D5\u05DC\u05DD" {
+	if words[0].Text != painted("\u05E2\u05D5\u05DC\u05DD") {
 		t.Errorf("first visual word: got %q, want עולם", words[0].Text)
 	}
 	if words[1].Text != "Hello" {
 		t.Errorf("middle word: got %q, want Hello", words[1].Text)
 	}
-	if words[2].Text != "\u05E9\u05DC\u05D5\u05DD" {
+	if words[2].Text != painted("\u05E9\u05DC\u05D5\u05DD") {
 		t.Errorf("last visual word: got %q, want שלום", words[2].Text)
 	}
 }
@@ -131,7 +132,9 @@ func TestParagraphMixedBidiInRTL(t *testing.T) {
 // TestParagraphRTLBracketsAreMirrored verifies that parentheses in an
 // RTL paragraph are mirrored per UAX #9 rule L4.
 func TestParagraphRTLBracketsAreMirrored(t *testing.T) {
-	// "(שלום)" → visual: ")שלום(" — mirrored brackets.
+	// "(שלום)" → mirrored to ")שלום(" and painted right to left, so the
+	// page shows "(" on the left of the reversed letters and ")" on the
+	// right — the mirrored glyph, in the bracket's own position.
 	text := "(\u05E9\u05DC\u05D5\u05DD)"
 	p := NewParagraph(text, font.Helvetica, 12)
 	lines := p.Layout(500)
@@ -139,8 +142,9 @@ func TestParagraphRTLBracketsAreMirrored(t *testing.T) {
 		t.Fatal("no words")
 	}
 	w := lines[0].Words[0].Text
-	if len(w) == 0 || w[0] != ')' {
-		t.Errorf("opening '(' should mirror to ')' in RTL: got %q", w)
+	want := "(" + painted("\u05E9\u05DC\u05D5\u05DD") + ")"
+	if w != want {
+		t.Errorf("brackets should be mirrored into page order: got %q, want %q", w, want)
 	}
 }
 

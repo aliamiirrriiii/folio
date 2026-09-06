@@ -298,6 +298,10 @@ type Word struct {
 	// "ااا" for الف -- fine for the /ActualText path, useless for
 	// pdftotext, search indexes, and viewers that ignore marked content.
 	GIDRunes []rune
+	// VisualOrder marks a Text that resolveLineBidi has already put in
+	// painting order. Anything that edits Text by logical neighbours —
+	// kashida insertion — must leave such a word alone.
+	VisualOrder bool
 	// Font info needed by the renderer to emit Tf/Tj operators.
 	Font            *font.Standard
 	Embedded        *font.EmbeddedFont

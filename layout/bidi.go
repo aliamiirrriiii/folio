@@ -207,6 +207,19 @@ func resolveLineBidi(words []Word, base Direction) ([]Word, Direction) {
 				if !enclosesStrongLTR(w.Text) {
 					w.Text = mirrorBrackets(w.Text)
 				}
+				// The shaper leaves its glyphs in visual order on GIDs.
+				// A word it never took — "[...]", "«»", or Arabic the
+				// font could not cover — is still logical and is painted
+				// left to right, so once mirrored "[...]" showed as
+				// "]...[" and "[...]،" put the comma on the wrong side.
+				// Reverse it the way the shaper would have.
+				if len(w.GIDs) == 0 && !hasStrongLTR([]rune(w.Text)) {
+					w.Text = reverseVisual(w.Text)
+					w.VisualOrder = true
+					if w.OriginalText == "" && w.Text != words[wi].Text {
+						w.OriginalText = words[wi].Text
+					}
+				}
 				// Attach any inline-block words that immediately preceded
 				// this text word in logical order (they travel with it).
 				for ib := wi - 1; ib >= 0 && inlineAt[ib] && !placed[ib]; ib-- {
