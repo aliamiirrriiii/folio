@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## [0.10.1-rtl.2] - 2026-09-06
+
+Fork release. Fixes found rendering a Persian contract; no other
+behaviour changes.
+
+### Fixed
+
+- A right-to-left word the shaper did not take -- brackets, guillemets,
+  Hebrew, Arabic outside the font -- was painted in logical order, so
+  `[...]` showed as `]...[`. It is now reversed by the same block rule
+  as shaped words, with ASCII digits and combining marks kept in place.
+- Kashida justification wrote tatweels into words painted from glyph
+  IDs, where they never reached the page and only opened a gap.
+- Justification slack was shared over zero-width cuts between words,
+  pulling a Latin word and its Persian punctuation apart.
+- The last line of a justified right-to-left paragraph sat at the left
+  margin.
+- An explicit right-to-left direction was treated as a fallback while
+  x/text treats it as an override, so a Persian paragraph opening with
+  a Latin word was walked from the wrong end.
+
 ## [0.10.1-rtl.1] - 2026-08-29
 
 Fork release. Makes Arabic-script text render correctly; no other
