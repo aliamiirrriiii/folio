@@ -1016,7 +1016,7 @@ func (t *Table) Layout(maxWidth float64) []Line {
 	colWidths := t.resolveColWidths(maxWidth)
 	grid := t.buildGrid(colWidths)
 	if t.borderCollapse {
-		resolveBorders(grid, len(colWidths))
+		resolveBordersDirection(grid, len(colWidths), t.direction)
 	}
 
 	sv := t.effectiveSpacingV()
@@ -1061,7 +1061,7 @@ func (t *Table) PlanLayout(area LayoutArea) LayoutPlan {
 
 	// Apply border-collapse: resolve competing borders on shared cell edges.
 	if t.borderCollapse {
-		resolveBorders(grid, len(colWidths))
+		resolveBordersDirection(grid, len(colWidths), t.direction)
 	}
 
 	// groupStarts[i] is the first row of the rowspan group containing row
@@ -1417,6 +1417,14 @@ func resolveEdge(near, far Border) Border {
 // Each call resolves fresh from the untouched declarations, writing results
 // only into gc.resolved.
 func resolveBorders(grid []gridRow, nCols int) {
+	resolveBordersDirection(grid, nCols, DirectionLTR)
+}
+
+// resolveBordersDirection keeps the declared border sides physical while
+// traversing logical columns. In an RTL table, the next logical column is
+// the neighbor on the LEFT: its right border competes with this cell's left
+// border. Resolving the opposite sides erased the table's right perimeter.
+func resolveBordersDirection(grid []gridRow, nCols int, direction Direction) {
 	owner := buildOwnership(grid, nCols)
 
 	// Pass 1: initialize whole-edge and per-segment fields from each cell's
@@ -1466,9 +1474,15 @@ func resolveBorders(grid []gridRow, nCols int) {
 					if far == nil || far == near {
 						continue
 					}
-					winner := resolveEdge(near.cell.borders.Right, far.cell.borders.Left)
-					near.segRight[dr] = Border{}
-					far.segLeft[r+dr-far.row] = winner
+					if direction == DirectionRTL {
+						winner := resolveEdge(near.cell.borders.Left, far.cell.borders.Right)
+						near.segLeft[dr] = Border{}
+						far.segRight[r+dr-far.row] = winner
+					} else {
+						winner := resolveEdge(near.cell.borders.Right, far.cell.borders.Left)
+						near.segRight[dr] = Border{}
+						far.segLeft[r+dr-far.row] = winner
+					}
 				}
 			} // else: table's right perimeter — near's own Right segments stand, untouched.
 

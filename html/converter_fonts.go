@@ -6,6 +6,7 @@ package html
 import (
 	"fmt"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -166,6 +167,39 @@ func (c *converter) getFallbackFont() *font.EmbeddedFont {
 	return nil
 }
 
+// getFallbackFontForStyle preserves weight/style for text that needs the
+// Unicode fallback. A configured fallback file may also be declared as an
+// @font-face family with bold/italic siblings (as in html2pdf). Match that
+// family by the regular face's font identity, then use the same CSS face
+// selection as explicit font-family declarations. Latin text and author
+// selected embedded families never enter this fallback path.
+func (c *converter) getFallbackFontForStyle(style computedStyle) *font.EmbeddedFont {
+	fallback := c.getFallbackFont()
+	if fallback == nil || fallback.Face() == nil {
+		return fallback
+	}
+	var families []string
+	for key, embedded := range c.embeddedFonts {
+		if embedded == nil || embedded.Face() == nil || embedded.Face().PostScriptName() != fallback.Face().PostScriptName() {
+			continue
+		}
+		if parts := strings.Split(key, "|"); len(parts) == 3 {
+			families = append(families, parts[0])
+		}
+	}
+	// A font may have multiple CSS aliases; selection must be repeatable.
+	sort.Strings(families)
+	for _, family := range families {
+		if face := c.matchEmbeddedFont(family, style.FontStyle, style.FontWeight); face != nil {
+			return face
+		}
+		if face := c.matchEmbeddedFont(family, "normal", style.FontWeight); face != nil {
+			return face
+		}
+	}
+	return fallback
+}
+
 // loadFallbackFont resolves the FallbackFontPath option with two
 // programmatic-only carve-outs from the standard [resolveLocalAsset]
 // contract that document-content resolvers do not get:
@@ -215,7 +249,7 @@ func (c *converter) resolveFontForText(style computedStyle, text string) (*font.
 	}
 
 	// Text has non-WinAnsi characters — try fallback.
-	if fb := c.getFallbackFont(); fb != nil {
+	if fb := c.getFallbackFontForStyle(style); fb != nil {
 		return nil, fb
 	}
 
@@ -263,6 +297,7 @@ func applyUnicodeBidi(text string, style computedStyle) string {
 		if style.Direction == layout.DirectionLTR {
 			return "\u2066" + text + "\u2069" // LRI + text + PDI
 		}
+		return "\u2068" + text + "\u2069" // FSI resolves from content
 	case "isolate-override":
 		if style.Direction == layout.DirectionRTL {
 			return "\u2067\u202E" + text + "\u202C\u2069"
@@ -285,11 +320,6 @@ func applyUnicodeBidi(text string, style computedStyle) string {
 // when no fallback font is available, the text is returned as a single run
 // (no splitting needed — same behavior as before this function existed).
 func (c *converter) splitTextByFont(text string, style computedStyle) []layout.TextRun {
-	// Apply unicode-bidi overrides by wrapping text in Unicode bidi
-	// control characters. This forces the base embedding level per
-	// CSS Unicode Bidirectional Algorithm §2.2.
-	text = applyUnicodeBidi(text, style)
-
 	stdFont, embFont := c.resolveFontPair(style)
 
 	// If already using an embedded font, it handles all Unicode — no split.
@@ -303,7 +333,7 @@ func (c *converter) splitTextByFont(text string, style computedStyle) []layout.T
 	}
 
 	// Get the fallback font. If unavailable, return single run with std font.
-	fb := c.getFallbackFont()
+	fb := c.getFallbackFontForStyle(style)
 	if fb == nil {
 		return []layout.TextRun{c.makeTextRun(text, stdFont, nil, style)}
 	}

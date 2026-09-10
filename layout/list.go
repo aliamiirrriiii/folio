@@ -5,6 +5,7 @@ package layout
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/carlos7ags/folio/font"
 )
@@ -221,12 +222,13 @@ func (l *List) AddItemRuns(runs []TextRun) *List {
 // not mutated and List measurement sees canonical text.
 func (l *List) AddItemRunsWithSubList(runs []TextRun) *List {
 	sub := &List{
-		style:    ListUnordered,
-		font:     l.font,
-		embedded: l.embedded,
-		fontSize: l.fontSize,
-		indent:   l.indent,
-		leading:  l.leading,
+		style:     ListUnordered,
+		font:      l.font,
+		embedded:  l.embedded,
+		fontSize:  l.fontSize,
+		indent:    l.indent,
+		leading:   l.leading,
+		direction: l.direction,
 	}
 	l.items = append(l.items, listItem{runs: normalizeRuns(runs), subList: sub})
 	return sub
@@ -246,12 +248,13 @@ func (l *List) AddItemElement(elem Element) *List {
 // sub-list under it. The sub-list inherits the parent's font and font size.
 func (l *List) AddItemElementWithSubList(elem Element) *List {
 	sub := &List{
-		style:    ListUnordered,
-		font:     l.font,
-		embedded: l.embedded,
-		fontSize: l.fontSize,
-		indent:   l.indent,
-		leading:  l.leading,
+		style:     ListUnordered,
+		font:      l.font,
+		embedded:  l.embedded,
+		fontSize:  l.fontSize,
+		indent:    l.indent,
+		leading:   l.leading,
+		direction: l.direction,
 	}
 	l.items = append(l.items, listItem{element: elem, subList: sub})
 	return sub
@@ -261,12 +264,13 @@ func (l *List) AddItemElementWithSubList(elem Element) *List {
 // under that item. The sub-list inherits the parent's font and font size.
 func (l *List) AddItemWithSubList(text string) *List {
 	sub := &List{
-		style:    ListUnordered,
-		font:     l.font,
-		embedded: l.embedded,
-		fontSize: l.fontSize,
-		indent:   l.indent,
-		leading:  l.leading,
+		style:     ListUnordered,
+		font:      l.font,
+		embedded:  l.embedded,
+		fontSize:  l.fontSize,
+		indent:    l.indent,
+		leading:   l.leading,
+		direction: l.direction,
 	}
 	l.items = append(l.items, listItem{text: normalizeText(text), subList: sub})
 	return sub
@@ -701,6 +705,11 @@ func (l *List) planAt(area LayoutArea, baseIndent float64) LayoutPlan {
 		textWords, maxFS := textPara.measureWords(itemWidth)
 		lineHeight := maxFS * l.leading
 		wordLines := textPara.wrapWords(textWords, itemWidth)
+		logicalLines := slices.Clone(wordLines)
+		// Wrapping consumes logical words. Match Paragraph's rendering path:
+		// resolve bidi only after line breaks are known, before drawing each
+		// line from left to right. Keep one paragraph base across wrapped lines.
+		wordLines, baseDirection := textPara.resolveBidiLines(wordLines)
 
 		// Build PlacedBlocks for each text line. fitCount tracks how many of
 		// this item's lines fit on the current page; if not all fit, the item
@@ -723,7 +732,7 @@ func (l *List) planAt(area LayoutArea, baseIndent float64) LayoutPlan {
 			// (RTL already steps via its depth-dependent x term below.)
 			capturedBase := baseIndent
 			capturedIsLast := j == len(wordLines)-1
-			capturedRTL := l.direction == DirectionRTL
+			capturedRTL := baseDirection == DirectionRTL
 			capturedInside := inside
 			// For inside, the marker leads the first line inline at the content
 			// edge; the text then starts markerW further right on that line.
@@ -754,7 +763,7 @@ func (l *List) planAt(area LayoutArea, baseIndent float64) LayoutPlan {
 						if len(capturedMarker) > 0 {
 							// Right-align the marker inside its gutter so a gap
 							// separates it from the text, as a browser renders it.
-							markerX := absX + capturedMaxW - lineWidth(capturedMarker)
+							markerX := absX + capturedMaxW - capturedBase - lineWidth(capturedMarker)
 							drawTextLine(ctx, capturedMarker, markerX, baselineY, capturedIndent, AlignRight, true)
 						}
 						textX := absX + textBoxW - lineWidth(capturedWords)
@@ -781,6 +790,9 @@ func (l *List) planAt(area LayoutArea, baseIndent float64) LayoutPlan {
 			// Offset link annotation x-coords. Text starts after the gutter
 			// (outside) or after the inline marker on the first line (inside).
 			linkBase := capturedIndent + capturedMarkerW
+			if capturedRTL {
+				linkBase = max(0, capturedMaxW-capturedIndent-lineWidth(capturedWords))
+			}
 			for k := range block.Links {
 				block.Links[k].X += linkBase
 			}
@@ -799,7 +811,21 @@ func (l *List) planAt(area LayoutArea, baseIndent float64) LayoutPlan {
 			if fitCount == 0 {
 				overflowList = l.overflowFrom(i)
 			} else {
-				_, tail := textPara.SplitAfterLine(fitCount, itemWidth)
+				// Paragraph.Layout returns visual bidi order. Feeding it to
+				// SplitAfterLine would reconstruct that visual order as new
+				// logical input and reverse RTL continuation words again.
+				// Rebuild from the logical lines retained before reordering.
+				var tailWords []Word
+				for lineIndex, words := range logicalLines[fitCount:] {
+					for wordIndex, word := range words {
+						if lineIndex > 0 && wordIndex == 0 {
+							word.LineBreak = true
+						}
+						tailWords = append(tailWords, word)
+					}
+				}
+				tail := textPara.cloneWithWords(tailWords)
+				tail.bidiBefore = appendBidiLines(textPara.bidiBefore, logicalLines[:fitCount])
 				overflowList = l.overflowSplitting(i, tail)
 			}
 			return LayoutPlan{
@@ -929,7 +955,11 @@ func (l *List) planElementItem(item listItem, index int, area LayoutArea, totalI
 	}
 
 	// Shift the element's blocks into the content column at curY.
-	contentBlocks := offsetBlocks(plan.Blocks, totalIndent, curY)
+	contentX := totalIndent
+	if l.direction == DirectionRTL {
+		contentX = 0
+	}
+	contentBlocks := offsetBlocks(plan.Blocks, contentX, curY)
 
 	out := make([]PlacedBlock, 0, len(contentBlocks)+1)
 
@@ -955,7 +985,8 @@ func (l *List) planElementItem(item listItem, index int, area LayoutArea, totalI
 			Draw: func(ctx DrawContext, absX, absTopY float64) {
 				baselineY := absTopY - capturedBaseline
 				if capturedRTL {
-					drawTextLine(ctx, capturedMarker, absX+capturedMaxW-capturedIndent, baselineY, capturedIndent, AlignRight, true)
+					markerX := absX + capturedMaxW - capturedBase - lineWidth(capturedMarker)
+					drawTextLine(ctx, capturedMarker, markerX, baselineY, capturedIndent-capturedBase, AlignRight, true)
 				} else {
 					drawTextLine(ctx, capturedMarker, absX+capturedBase, baselineY, capturedIndent-capturedBase, AlignLeft, true)
 				}

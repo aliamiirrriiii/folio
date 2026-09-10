@@ -5,6 +5,7 @@ Dependencies:
 
 - golang.org/x/image (BSD-3-Clause)
 - golang.org/x/net (BSD-3-Clause)
+- golang.org/x/text (BSD-3-Clause; internal/bidi includes its licensed core)
 
 ------------------------------------------------------------------------
 
@@ -25,5 +26,53 @@ Changed files, per Apache License 2.0 section 4(b):
 - layout/list.go          right-to-left list item and marker alignment
 - layout/table.go         right-to-left table cell x for unequal columns
 - font/embed.go           added: EncodeGIDsMapped
+
+Additional changed or added files in the current RTL revision:
+
+- core/decrypt_test.go
+- font/arabic_cmap_test.go
+- font/gpos.go
+- font/gpos_anchor_presence_test.go
+- html/converter_fonts.go
+- html/converter_helpers.go
+- html/converter_list.go
+- html/converter_paragraph.go
+- html/converter_style.go
+- html/inline_bidi_scope_regression_test.go
+- html/list_rtl_regression_test.go
+- html/rtl_fallback_style_test.go
+- html/rtl_surfaces_regression_test.go
+- html/rtl_test.go
+- internal/bidi/LICENSE
+- internal/bidi/README.md
+- internal/bidi/bracket.go
+- internal/bidi/core.go
+- internal/bidi/resolve.go
+- internal/bidi/resolve_test.go
+- layout/arabic.go
+- layout/arabic_controls_marks_test.go
+- layout/arabic_inline_context_test.go
+- layout/arabic_split_marks_test.go
+- layout/bidi_bracket_groups_test.go
+- layout/bidi_full_levels_test.go
+- layout/bidi_multiline_test.go
+- layout/bidi_styled_marks_test.go
+- layout/bidi_test.go
+- layout/direction_lastline_regression_test.go
+- layout/div.go
+- layout/div_continuation_width_test.go
+- layout/list_rtl_continuation_test.go
+- layout/list_rtl_regression_test.go
+- layout/paragraph_bidi_context.go
+- layout/paragraph_rtl_continuation_test.go
+- layout/paragraph_split.go
+- layout/paragraph_unbreakable_runs_test.go
+- layout/paragraph_wrap.go
+- layout/renderer.go
+- layout/rtl_marginbox_regression_test.go
+- layout/table_rtl_border_test.go
+
+The vendored internal/bidi/core.go and bracket.go retain their original Go
+Authors copyright and BSD license. See internal/bidi/README.md and LICENSE.
 
 See RTL-FORK.md for the reasoning behind each change.

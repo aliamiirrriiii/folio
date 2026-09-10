@@ -4,6 +4,7 @@
 package layout
 
 import (
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/carlos7ags/folio/font"
@@ -341,6 +342,10 @@ func (p *Paragraph) measureWords(maxWidth float64) ([]Word, float64) {
 		}
 
 		words := splitWords(text)
+		adjacent := runsAdjacent(p.runs, i) && text == run.Text && len(measured) > 0
+		if adjacent {
+			adjacent = noBreakAtTextBoundary(measured[len(measured)-1].Text, text)
+		}
 		nextLineBreak := nextLineBreakFromBr
 		nextLineBreakFromBr = false
 		for _, w := range words {
@@ -376,6 +381,7 @@ func (p *Paragraph) measureWords(maxWidth float64) ([]Word, float64) {
 				TextShadow:      run.TextShadow,
 				BackgroundColor: run.BackgroundColor,
 				LineBreak:       nextLineBreak,
+				NoBreakBefore:   adjacent && !nextLineBreak,
 			}
 			subs := splitMixedBidiWord(word)
 			// Only in a right-to-left paragraph. There the trailing
@@ -394,6 +400,8 @@ func (p *Paragraph) measureWords(maxWidth float64) ([]Word, float64) {
 					shapeAndMeasureWord(&sub, run, measurer)
 					if si == 0 {
 						sub.LineBreak = nextLineBreak
+					} else {
+						sub.NoBreakBefore = noBreakAtTextBoundary(subs[si-1].Text, sub.Text)
 					}
 					measured = append(measured, sub)
 				}
@@ -402,12 +410,15 @@ func (p *Paragraph) measureWords(maxWidth float64) ([]Word, float64) {
 				measured = append(measured, word)
 			}
 			nextLineBreak = false
+			adjacent = false
 		}
 		if run.FontSize > maxFontSize {
 			maxFontSize = run.FontSize
 		}
 	}
 
+	measured = attachArabicBoundaryMarks(measured)
+	shapeAdjacentArabicWords(measured)
 	if p.wordBreak != "keep-all" {
 		measured = breakCJKWords(measured)
 	}
@@ -418,14 +429,314 @@ func (p *Paragraph) measureWords(maxWidth float64) ([]Word, float64) {
 	// was performed by this code path.
 	if p.wordBreak == "break-all" {
 		measured = breakAllWords(measured, maxWidth)
+		for i := range measured {
+			measured[i].NoBreakBefore = false
+		}
 	} else {
 		measured = breakLongWords(measured, maxWidth)
 	}
+	allowEmergencyGroupBreaks(measured, maxWidth)
 	return measured, maxFontSize
+}
+
+// attachArabicBoundaryMarks restores grapheme clusters split by inline
+// markup. Moving their source text onto the preceding base avoids giving
+// an NSM its own word origin. Per-mark styles survive as glyph overrides.
+func attachArabicBoundaryMarks(words []Word) []Word {
+	var out []Word
+	for _, word := range words {
+		text := word.OriginalText
+		if text == "" {
+			text = word.Text
+		}
+		runes := []rune(text)
+		count := 0
+		for count < len(runes) && (unicode.Is(unicode.Mn, runes[count]) || unicode.Is(unicode.Me, runes[count])) {
+			count++
+		}
+		if count == 0 || len(out) == 0 || word.LineBreak || word.Embedded == nil || word.Embedded.Face().GPOS() == nil {
+			out = append(out, word)
+			continue
+		}
+		prev := &out[len(out)-1]
+		original := prev.OriginalText
+		if original == "" {
+			original = prev.Text
+		}
+		prior := []rune(original)
+		base := len(prior) - 1
+		for base >= 0 && (unicode.Is(unicode.Mn, prior[base]) || unicode.Is(unicode.Me, prior[base])) {
+			base--
+		}
+		if prev.SpaceAfter != 0 || prev.InlineBlock != nil || prev.Embedded == nil || prev.Embedded.Face().GPOS() == nil || base < 0 ||
+			!unicode.Is(unicode.Arabic, prior[base]) || !unicode.IsLetter(prior[base]) {
+			out = append(out, word)
+			continue
+		}
+		combined := original + string(runes[:count])
+		gids, sources, ok := ShapeArabicWithEmbedded(combined, prev.Embedded)
+		if !ok {
+			out = append(out, word)
+			continue
+		}
+		if prev.arabicSourceMarkStyles == nil {
+			prev.arabicSourceMarkStyles = make(map[int]TextRun)
+		}
+		// Source positions remain stable when bidi reshapes visual glyphs.
+		for j := 0; j < count; j++ {
+			prev.arabicSourceMarkStyles[len(prior)+j] = TextRun{
+				Embedded: word.Embedded, FontSize: word.FontSize, Color: word.Color,
+				BaselineShift: word.BaselineShift,
+			}
+		}
+		prev.Text, prev.OriginalText, prev.GIDs, prev.GIDRunes = combined, combined, gids, sources
+		projectArabicMarkStyles(prev, false)
+		prev.Width = prev.Embedded.MeasureGIDs(gids, prev.FontSize)
+		if len(gids) > 1 {
+			prev.Width += prev.LetterSpacing * float64(len(gids)-1)
+		}
+		if count == len(runes) {
+			prev.SpaceAfter = word.SpaceAfter
+			continue
+		}
+		word.Text, word.OriginalText = string(runes[count:]), ""
+		word.GIDs, word.GIDRunes = nil, nil
+		shapeAndMeasureWord(&word, TextRun{FontSize: word.FontSize, LetterSpacing: word.LetterSpacing}, wordMeasurer(word))
+		out = append(out, word)
+	}
+	return out
+}
+
+// splitArabicMarkWords reverses the temporary cluster merge when source
+// runs are reconstructed for a page continuation. Normalization must see
+// the styled marks as their original runs, not compose them into the base.
+func splitArabicMarkWords(words []Word) []Word {
+	var out []Word
+	for _, word := range words {
+		if len(word.arabicSourceMarkStyles) == 0 {
+			out = append(out, word)
+			continue
+		}
+		runes := []rune(word.OriginalText)
+		start, first := 0, len(out)
+		appendPart := func(text string, style *TextRun) {
+			if text == "" {
+				return
+			}
+			part := word
+			part.Text, part.OriginalText = text, text
+			part.GIDs, part.GIDRunes, part.arabicMarkStyles, part.arabicMarkResources = nil, nil, nil, nil
+			part.arabicSourceMarkStyles = nil
+			part.SpaceAfter = 0
+			if len(out) > first {
+				part.LineBreak = false
+			}
+			if style != nil {
+				part.Font, part.Embedded, part.FontSize, part.Color = nil, style.Embedded, style.FontSize, style.Color
+				part.BaselineShift = style.BaselineShift
+			}
+			out = append(out, part)
+		}
+		for i := 0; i < len(runes); i++ {
+			if style, ok := word.arabicSourceMarkStyles[i]; ok {
+				appendPart(string(runes[start:i]), nil)
+				appendPart(string(runes[i]), &style)
+				start = i + 1
+			}
+		}
+		appendPart(string(runes[start:]), nil)
+		if len(out) > first {
+			out[len(out)-1].SpaceAfter = word.SpaceAfter
+		}
+	}
+	return out
+}
+
+// shapeAdjacentArabicWords supplies joining context across inline style
+// boundaries, such as س<b>لام</b>. Each fragment retains its font, color,
+// links and logical extraction text; only its endpoint glyph forms change.
+// ZWJ is a temporary shaping hint, removed by the Arabic GID shaper. ZWNJ,
+// whitespace, inline objects and forced line breaks still prevent joining.
+func shapeAdjacentArabicWords(words []Word) {
+	logicalText := func(w Word) string {
+		if w.OriginalText != "" {
+			return w.OriginalText
+		}
+		return w.Text
+	}
+	for start := 0; start < len(words); {
+		end := start + 1
+		for end < len(words) && words[end-1].SpaceAfter == 0 &&
+			!words[end].LineBreak && words[end-1].InlineBlock == nil && words[end].InlineBlock == nil {
+			end++
+		}
+		if end-start > 1 {
+			var context []rune
+			offsets := make([]int, end-start+1)
+			for i := start; i < end; i++ {
+				offsets[i-start] = len(context)
+				context = append(context, []rune(logicalText(words[i]))...)
+			}
+			offsets[end-start] = len(context)
+			for i := start; i < end; i++ {
+				w := &words[i]
+				text := logicalText(*w)
+				if !ArabicShapesWholeWord(text, w.Embedded) || text == "" {
+					continue
+				}
+				contextual := text
+				from, to := offsets[i-start], offsets[i-start+1]
+				if from > 0 && prevJoinsLeft(context, from) {
+					contextual = "\u200D" + contextual
+				}
+				if to < len(context) && nextJoinsRight(context, to-1) {
+					contextual += "\u200D"
+				}
+				if contextual == text {
+					continue
+				}
+				if gids, src, ok := ShapeArabicWithEmbedded(contextual, w.Embedded); ok {
+					w.GIDs, w.GIDRunes = gids, src
+					w.Width = w.Embedded.MeasureGIDs(gids, w.FontSize)
+					if len(gids) > 1 {
+						w.Width += w.LetterSpacing * float64(len(gids)-1)
+					}
+					w.OriginalText = text
+					projectArabicMarkStyles(w, false)
+				}
+			}
+		}
+		start = end
+	}
 }
 
 // wordMeasurer returns a TextMeasurer for the given word's font.
 // Fallback w.Font preserves the historical typed-nil return when unset.
 func wordMeasurer(w Word) font.TextMeasurer {
 	return resolveMeasurer(w.Embedded, w.Font, w.Font)
+}
+
+// sliceArabicSourceMarkStyles keeps logical mark identities through word splits.
+func sliceArabicSourceMarkStyles(styles map[int]TextRun, from, to int) map[int]TextRun {
+	var result map[int]TextRun
+	for offset, style := range styles {
+		if offset >= from && offset < to {
+			if result == nil {
+				result = make(map[int]TextRun)
+			}
+			result[offset-from] = style
+		}
+	}
+	return result
+}
+
+// projectArabicMarkStyles follows the same cluster reversals as the shaper.
+// Logical offsets distinguish identical marks belonging to different bases.
+func projectArabicMarkStyles(w *Word, reversed bool) {
+	w.arabicMarkStyles, w.arabicMarkResources = nil, nil
+	if len(w.arabicSourceMarkStyles) == 0 {
+		return
+	}
+	source := w.OriginalText
+	if source == "" {
+		source = w.Text
+	}
+	var input []rune
+	var offsets []int
+	for i, r := range []rune(source) {
+		if reversed && isBidiFormattingRune(r) {
+			continue
+		}
+		input, offsets = append(input, r), append(offsets, i)
+	}
+	if reversed {
+		var rr []rune
+		var oo []int
+		blocks := visualBlocks(input)
+		for i := len(blocks) - 1; i >= 0; i-- {
+			b := blocks[i]
+			rr = append(rr, input[b.start:b.end]...)
+			oo = append(oo, offsets[b.start:b.end]...)
+		}
+		input, offsets = rr, oo
+	}
+	var markOffsets []int
+	for i, r := range input {
+		if unicode.Is(unicode.Mn, r) || unicode.Is(unicode.Me, r) {
+			markOffsets = append(markOffsets, offsets[i])
+		}
+	}
+	shaped := applyLamAlef(input)
+	var glyphRunes []rune
+	var glyphSources []int
+	m := 0
+	for _, r := range shaped {
+		if isArabicFormatControl(r) {
+			continue
+		}
+		offset := -1
+		if unicode.Is(unicode.Mn, r) || unicode.Is(unicode.Me, r) {
+			offset = markOffsets[m]
+			m++
+		}
+		glyphRunes = append(glyphRunes, r)
+		glyphSources = append(glyphSources, offset)
+	}
+	var visualMarks []int
+	blocks := visualBlocks(glyphRunes)
+	for i := len(blocks) - 1; i >= 0; i-- {
+		for j := blocks[i].start; j < blocks[i].end; j++ {
+			if glyphSources[j] >= 0 {
+				visualMarks = append(visualMarks, glyphSources[j])
+			}
+		}
+	}
+	m = 0
+	original := []rune(source)
+	for i, r := range w.GIDRunes {
+		if !unicode.Is(unicode.Mn, r) && !unicode.Is(unicode.Me, r) {
+			continue
+		}
+		if m >= len(visualMarks) {
+			return
+		}
+		offset := visualMarks[m]
+		m++
+		if style, ok := w.arabicSourceMarkStyles[offset]; ok && original[offset] == r {
+			if w.arabicMarkStyles == nil {
+				w.arabicMarkStyles = make(map[int]TextRun)
+			}
+			w.arabicMarkStyles[i] = style
+		}
+	}
+}
+
+// A font/style boundary is not a line-break opportunity inside a word.
+// Keep the established CJK tokenizer's legal boundaries when scripts meet.
+func noBreakAtTextBoundary(before, after string) bool {
+	if before == "" || after == "" {
+		return false
+	}
+	last, _ := utf8.DecodeLastRuneInString(before)
+	first, _ := utf8.DecodeRuneInString(after)
+	return len(splitCJKToken(string([]rune{last, first}))) <= 1
+}
+
+// A styled word wider than a complete line still needs emergency breaking.
+// Individual oversized fragments have already been split by breakLongWords.
+func allowEmergencyGroupBreaks(words []Word, maxWidth float64) {
+	for start := 0; start < len(words); {
+		end := start + 1
+		width := words[start].Width
+		for end < len(words) && words[end].NoBreakBefore && !words[end].LineBreak {
+			width += words[end-1].SpaceAfter + words[end].Width
+			end++
+		}
+		if width > maxWidth {
+			for i := start + 1; i < end; i++ {
+				words[i].NoBreakBefore = false
+			}
+		}
+		start = end
+	}
 }

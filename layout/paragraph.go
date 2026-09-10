@@ -14,23 +14,26 @@ import (
 // It is composed of one or more TextRuns, each with its own font, size,
 // and color. All runs flow together as a single word-wrapped unit.
 type Paragraph struct {
-	runs             []TextRun
-	leading          float64 // line height multiplier (e.g. 1.2 means 120% of fontSize)
-	align            Align
-	alignSet         bool              // true if SetAlign was called explicitly
-	direction        Direction         // base text direction for bidi layout
-	spaceBefore      float64           // extra space before the paragraph (points)
-	spaceAfter       float64           // extra space after the paragraph (points)
-	background       *Color            // background fill color (nil = transparent)
-	firstIndent      float64           // first-line indent (points, from CSS text-indent)
-	orphans          int               // min lines at bottom of page before break (0 = disabled)
-	widows           int               // min lines at top of page after break (0 = disabled)
-	ellipsis         bool              // if true, truncate overflowing text with "..."
-	wordBreak        string            // "normal" (default), "break-all", "keep-all"
-	hyphens          string            // "none", "manual" (default), "auto" (automatic hyphenation)
-	textAlignLast    Align             // alignment for the last line (0 = use default)
-	textAlignLastSet bool              // true if textAlignLast was explicitly set
-	stringSets       map[string]string // CSS string-set values to capture
+	// Logical context outside a split fragment still participates in bidi
+	// resolution, but is never measured or painted on this fragment's page.
+	bidiBefore, bidiAfter []Word
+	runs                  []TextRun
+	leading               float64 // line height multiplier (e.g. 1.2 means 120% of fontSize)
+	align                 Align
+	alignSet              bool              // true if SetAlign was called explicitly
+	direction             Direction         // base text direction for bidi layout
+	spaceBefore           float64           // extra space before the paragraph (points)
+	spaceAfter            float64           // extra space after the paragraph (points)
+	background            *Color            // background fill color (nil = transparent)
+	firstIndent           float64           // first-line indent (points, from CSS text-indent)
+	orphans               int               // min lines at bottom of page before break (0 = disabled)
+	widows                int               // min lines at top of page after break (0 = disabled)
+	ellipsis              bool              // if true, truncate overflowing text with "..."
+	wordBreak             string            // "normal" (default), "break-all", "keep-all"
+	hyphens               string            // "none", "manual" (default), "auto" (automatic hyphenation)
+	textAlignLast         Align             // alignment for the last line (0 = use default)
+	textAlignLastSet      bool              // true if textAlignLast was explicitly set
+	stringSets            map[string]string // CSS string-set values to capture
 
 	// Intrinsic-width memo (MinWidth/MaxWidth). Valid only while the
 	// corresponding *Valid flag is true; any mutator that can change the
@@ -361,10 +364,14 @@ func (p *Paragraph) Layout(maxWidth float64) []Line {
 		}
 		spaceW := measured[i-1].SpaceAfter
 		candidate := lineWidth + spaceW + measured[i].Width
-		if candidate > effectiveMax && lineStart < i {
+		followingWidth := 0.0
+		if !measured[i].NoBreakBefore {
+			followingWidth = unbreakableFollowingWidth(measured, i)
+		}
+		if !measured[i].NoBreakBefore && candidate+followingWidth > effectiveMax && lineStart < i {
 			// Try hyphenation: if enabled, attempt to break the next word
 			// and fit part of it on this line with a hyphen.
-			if p.hyphens == "auto" {
+			if p.hyphens == "auto" && followingWidth == 0 {
 				remaining := effectiveMax - lineWidth - spaceW
 				if part, rest, ok := hyphenateWord(measured[i], remaining); ok {
 					// Fit the first part on this line.
@@ -393,13 +400,13 @@ func (p *Paragraph) Layout(maxWidth float64) []Line {
 
 	// Bidi reordering: resolve the paragraph direction and reorder each
 	// line's words into visual order. Same step as in PlanLayout.
-	resolvedDirL := DirectionLTR
-	for i, line := range lines {
-		reordered, dir := resolveLineBidi(line.Words, p.direction)
-		lines[i].Words = reordered
-		if i == 0 {
-			resolvedDirL = dir
-		}
+	logicalLines := make([][]Word, len(lines))
+	for i := range lines {
+		logicalLines[i] = lines[i].Words
+	}
+	visualLines, resolvedDirL := p.resolveBidiLines(logicalLines)
+	for i := range lines {
+		lines[i].Words = visualLines[i]
 	}
 	// Apply RTL default alignment. When direction is explicitly set (from
 	// CSS direction:rtl or HTML dir="rtl"), always use it for alignment

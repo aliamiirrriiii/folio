@@ -168,6 +168,7 @@ func drawTextLine(ctx DrawContext, words []Word, x, baselineY, maxWidth float64,
 		}
 
 		wordY := baselineY + word.BaselineShift
+		word = registerArabicMarkFonts(ctx.Page, word)
 
 		// Draw text-shadow before the main text (shadow renders behind).
 		if word.TextShadow != nil {
@@ -314,6 +315,10 @@ func drawWordEmbedded(stream *content.Stream, word Word) {
 	// so a shaped Devanagari word would otherwise re-enter the
 	// mark path and be shaped a second time on the original text.
 	if len(word.GIDs) > 0 {
+		if arabicGIDMarksEligible(word) {
+			drawArabicGIDsWithMarks(stream, word)
+			return
+		}
 		// Cursive attachment (GPOS LookupType 3) joins glyphs along
 		// the baseline by aligning the previous glyph's exit anchor
 		// with the next glyph's entry anchor. When the face exposes
@@ -368,12 +373,177 @@ func drawWordEmbedded(stream *content.Stream, word Word) {
 	stream.ShowTextArrayHex(elements)
 }
 
-// markPositioningEligible reports whether drawWordEmbedded should switch
-// to the cluster-by-cluster mark-attachment path. Eligibility requires
-// an embedded font whose Face exposes GPOS mark anchors (either Type 4
-// mark-to-base or Type 5 mark-to-ligature), a word containing at least
-// one Extend or ZWJ codepoint, and no letter spacing override (Tc
-// complicates the text-matrix arithmetic).
+// arabicGIDMarksEligible keeps shaped Arabic on its contextual glyphs
+// while enabling the font's mark attachment anchors.
+func arabicGIDMarksEligible(word Word) bool {
+	if word.Embedded == nil || len(word.GIDs) != len(word.GIDRunes) || !hasArabicScript(word.GIDRunes) {
+		return false
+	}
+	if word.Embedded.Face().UnitsPerEm() == 0 || word.Embedded.Face().GPOS() == nil {
+		return false
+	}
+	for _, r := range word.GIDRunes {
+		if isCombiningRune(r) {
+			return true
+		}
+	}
+	return false
+}
+
+// drawArabicGIDsWithMarks positions marks against the actual contextual
+// glyphs, not the isolated cmap glyphs. Visual reordering keeps each base
+// followed by its marks, so mark-to-base and mark-to-mark lookups can be
+// applied without reshaping the text.
+//
+// PDF Td is relative to the TEXT LINE matrix; Tj advances only the text
+// matrix. Track the line origin explicitly instead of subtracting a Tj
+// advance from a Td displacement. Otherwise every marked cluster drifts
+// left and may overlap the preceding word.
+func drawArabicGIDsWithMarks(stream *content.Stream, word Word) {
+	ef := word.Embedded
+	face := ef.Face()
+	gpos := face.GPOS()
+	scale := word.FontSize / float64(face.UnitsPerEm())
+	var penX, lineX, lineY, baseX, prevMarkX, prevMarkY float64
+	var baseGID, prevMarkGID uint16
+	prevMarkFace, prevMarkScale := face, scale
+	haveBase, havePrevMark := false, false
+	moveTo := func(x, y float64) {
+		// A zero displacement still resets the advanced text matrix.
+		stream.MoveText(x-lineX, y-lineY)
+		lineX, lineY = x, y
+	}
+	for i, gid := range word.GIDs {
+		x, y := penX, 0.0
+		mark := isCombiningRune(word.GIDRunes[i])
+		markFont, markFace, markScale, markSize := ef, face, scale, word.FontSize
+		if style, ok := word.arabicMarkStyles[i]; ok && mark {
+			markFont, markFace, markSize = style.Embedded, style.Embedded.Face(), style.FontSize
+			markScale = markSize / float64(markFace.UnitsPerEm())
+			gid = markFace.GlyphIndex(word.GIDRunes[i])
+		}
+		if mark && haveBase {
+			x = baseX
+			placed := false
+			if havePrevMark {
+				if dx, dy, ok := arabicCrossFontMarkOffset(prevMarkFace, prevMarkGID, prevMarkScale, markFace, gid, markScale, word.GIDRunes[i], true); ok {
+					x, y = prevMarkX+dx, prevMarkY+dy
+					placed = true
+				}
+			}
+			if !placed {
+				if dx, dy, ok := arabicCrossFontMarkOffset(face, baseGID, scale, markFace, gid, markScale, word.GIDRunes[i], false); ok {
+					x, y = baseX+dx, dy
+					placed = true
+				}
+			}
+			if !placed && markFont == ef {
+				if dx, dy, ok := gpos.MarkLigatureOffset(baseGID, 0, gid, font.GPOSMark); ok {
+					x, y = baseX+float64(dx)*scale, float64(dy)*scale
+				}
+			}
+			prevMarkX, prevMarkY, prevMarkGID = x, y, gid
+			prevMarkFace, prevMarkScale = markFace, markScale
+			havePrevMark = true
+		} else if !mark {
+			baseX, baseGID, haveBase = x, gid, true
+			havePrevMark = false
+		}
+		if style, ok := word.arabicMarkStyles[i]; ok && mark {
+			y += style.BaselineShift - word.BaselineShift
+		}
+		moveTo(x, y)
+		if len(word.arabicMarkResources) > 0 {
+			resource, color := word.arabicMarkResources[-1], word.Color
+			if style, ok := word.arabicMarkStyles[i]; ok && mark {
+				resource, color = word.arabicMarkResources[i], style.Color
+			}
+			stream.SetFont(resource, markSize)
+			setFillColor(stream, color)
+		}
+		stream.ShowTextHex(markFont.EncodeGIDsMapped([]uint16{gid}, word.GIDRunes[i:i+1]))
+		penX += float64(markFace.GlyphAdvance(gid))*markScale + word.LetterSpacing
+	}
+	// Each word has its own BT/ET. Restore its line origin for callers
+	// that inspect or reuse the stream; the next word is positioned anew.
+	moveTo(0, 0)
+	if len(word.arabicMarkResources) > 0 {
+		stream.SetFont(word.arabicMarkResources[-1], word.FontSize)
+		setFillColor(stream, word.Color)
+	}
+}
+
+func registerArabicMarkFonts(page *PageResult, word Word) Word {
+	if len(word.arabicMarkStyles) == 0 {
+		return word
+	}
+	word.arabicMarkResources = map[int]string{-1: registerFont(page, word)}
+	for index, style := range word.arabicMarkStyles {
+		word.arabicMarkResources[index] = registerFont(page, Word{Embedded: style.Embedded})
+	}
+	return word
+}
+
+// Anchors live in each font's own glyph IDs and design units. A bold mark
+// attached to a regular base must not look up its GID in the base's font.
+func arabicCrossFontMarkOffset(baseFace font.Face, baseGID uint16, baseScale float64,
+	markFace font.Face, markGID uint16, markScale float64, source rune, stacked bool) (float64, float64, bool) {
+	baseGPOS, markGPOS := baseFace.GPOS(), markFace.GPOS()
+	if baseGPOS == nil || markGPOS == nil {
+		return 0, 0, false
+	}
+	marks, localMarks, bases := markGPOS.Marks[font.GPOSMark], baseGPOS.Marks[font.GPOSMark], baseGPOS.Bases[font.GPOSMark]
+	if stacked {
+		marks, localMarks, bases = markGPOS.MarkMarks[font.GPOSMkmk], baseGPOS.MarkMarks[font.GPOSMkmk], baseGPOS.Mark2Bases[font.GPOSMkmk]
+	}
+	mark, ok := marks[markGID]
+	if !ok {
+		return 0, 0, false
+	}
+	class := mark.Class
+	if local, ok := localMarks[baseFace.GlyphIndex(source)]; ok {
+		class = local.Class
+	}
+	var anchors []font.Anchor
+	var present []bool
+	if base, ok := bases[baseGID]; ok {
+		anchors, present = base.Anchors, base.AnchorPresent
+	} else if !stacked {
+		if lig, ok := baseGPOS.LigatureBases[font.GPOSMark][baseGID]; ok && len(lig.Components) > 0 {
+			anchors = lig.Components[0]
+		}
+	}
+	valid := func(c uint16) bool {
+		return int(c) < len(anchors) && (present == nil || int(c) < len(present) && present[c])
+	}
+	// Canonically composable Arabic accents normally become a precomposed
+	// base before shaping. A styled boundary intentionally prevents that
+	// composition. If its class has no anchor, borrow the font's supported
+	// upper/lower attachment class, retaining the accent's own mark anchor.
+	if !valid(class) && !stacked {
+		var proxy rune
+		switch source {
+		case '\u0653', '\u0654':
+			proxy = '\u064e'
+		case '\u0655':
+			proxy = '\u0650'
+		}
+		if proxy != 0 {
+			if local, ok := localMarks[baseFace.GlyphIndex(proxy)]; ok && valid(local.Class) {
+				class = local.Class
+			}
+		}
+	}
+	if !valid(class) {
+		return 0, 0, false
+	}
+	anchor := anchors[class]
+	return float64(anchor.X)*baseScale - float64(mark.Anchor.X)*markScale,
+		float64(anchor.Y)*baseScale - float64(mark.Anchor.Y)*markScale, true
+}
+
+// markPositioningEligible reports whether an unshaped rune word has
+// GPOS mark anchors. That legacy path does not handle letter spacing.
 func markPositioningEligible(word Word) bool {
 	if word.Embedded == nil || word.LetterSpacing != 0 {
 		return false
@@ -410,6 +580,13 @@ func markPositioningEligible(word Word) bool {
 // plumbed through the parser; see CursiveOffset for the documented gap.
 func cursivePositioningEligible(word Word) bool {
 	if word.Embedded == nil || len(word.GIDs) < 2 || word.LetterSpacing != 0 {
+		return false
+	}
+	// The implementation below assumes an LTR cursive lookup. Applying
+	// it to visually ordered Arabic GIDs resets the text matrix at each
+	// vertical adjustment and overlaps letters. Arabic requires the RTL
+	// lookup flag and an explicit pen; preserve its natural advances here.
+	if hasArabicScript(word.GIDRunes) || hasArabicScript([]rune(word.OriginalText)) {
 		return false
 	}
 	gpos := word.Embedded.Face().GPOS()
@@ -887,6 +1064,15 @@ func drawTextShadow(ctx DrawContext, word Word, x, y float64) {
 	shadow := word.TextShadow
 	if shadow == nil {
 		return
+	}
+	if len(word.arabicMarkStyles) > 0 {
+		styles := make(map[int]TextRun, len(word.arabicMarkStyles))
+		for index, style := range word.arabicMarkStyles {
+			style.Color = shadow.Color
+			styles[index] = style
+		}
+		word.arabicMarkStyles, word.Color = styles, shadow.Color
+		word = registerArabicMarkFonts(ctx.Page, word)
 	}
 	ctx.Stream.SaveState()
 

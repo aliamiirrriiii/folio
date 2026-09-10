@@ -9,12 +9,10 @@
 > script still on the rune path: `ShapeArabicWithFont`, the GSUB-aware entry
 > point, had no callers.
 >
-> This branch gives Arabic the same glyph pipeline Devanagari already had and
-> fixes nine further ordering defects. See **[RTL-FORK.md](RTL-FORK.md)** for
-> what changed, why, and how it is verified.
->
-> Everything else is upstream's, unchanged. Non-Arabic rendering is
-> untouched and upstream's full test suite passes.
+> This branch adds Arabic glyph shaping, paragraph-wide Unicode bidi
+> resolution, and fixes for mixed text, styled marks, wrapping and pagination.
+> See **[RTL-FORK.md](RTL-FORK.md)** for the changes, visual validation and
+> known limits. Shared layout changes are covered by the full Go test suite.
 
 A PDF library for Go — layout engine, HTML to PDF, text shaping for
 left-to-right, right-to-left, Indic, and CJK scripts, redaction, forms,

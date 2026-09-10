@@ -743,6 +743,8 @@ func (d *Div) PlanLayout(area LayoutArea) LayoutPlan {
 					block.Y += curY
 					fittedBlocks = append(fittedBlocks, block)
 				}
+				curY += plan.Consumed
+				remaining -= plan.Consumed
 				allFit = false
 				overflowStartIdx = idx
 				if plan.Overflow != nil {
@@ -779,6 +781,8 @@ func (d *Div) PlanLayout(area LayoutArea) LayoutPlan {
 				block.Y += curY
 				fittedBlocks = append(fittedBlocks, block)
 			}
+			curY += plan.Consumed
+			remaining -= plan.Consumed
 			allFit = false
 			overflowStartIdx = idx
 			if plan.Overflow != nil {
@@ -989,6 +993,18 @@ func (d *Div) PlanLayout(area LayoutArea) LayoutPlan {
 		bgImage:     d.bgImage,
 		spaceAfter:  d.spaceAfter,
 		shrinkToFit: d.shrinkToFit,
+		// A continuation stays in the same horizontal box. Dropping
+		// width constraints or auto-margin alignment reflowed a narrow
+		// RTL paragraph to the full page width after its first page.
+		width:        d.width,
+		widthPct:     d.widthPct,
+		widthUnit:    d.widthUnit,
+		minWidth:     d.minWidth,
+		maxWidth:     d.maxWidth,
+		minWidthUnit: d.minWidthUnit,
+		maxWidthUnit: d.maxWidthUnit,
+		hCenter:      d.hCenter,
+		hRight:       d.hRight,
 	}
 	return LayoutPlan{
 		Status: LayoutPartial, Consumed: consumed, Blocks: blocks, Overflow: overflowDiv,

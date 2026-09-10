@@ -298,6 +298,15 @@ type Word struct {
 	// "ااا" for الف -- fine for the /ActualText path, useless for
 	// pdftotext, search indexes, and viewers that ignore marked content.
 	GIDRunes []rune
+	// Arabic combining marks may originate in a different styled run from
+	// their base. Keep the cluster together for shaping and bidi while
+	// retaining the mark's font and color at its visual glyph index.
+	arabicMarkStyles map[int]TextRun
+	// Logical rune offsets are authoritative across bidi reshaping and splits.
+	arabicSourceMarkStyles map[int]TextRun
+	// Resource names are populated on the drawing copy, after page fonts
+	// have been registered. Entry -1 identifies the base word's font.
+	arabicMarkResources map[int]string
 	// VisualOrder marks a Text that resolveLineBidi has already put in
 	// painting order. Anything that edits Text by logical neighbours —
 	// kashida insertion — must leave such a word alone.
@@ -322,6 +331,11 @@ type Word struct {
 	// LineBreak forces a new line before this word during word-wrapping.
 	// Used to honor explicit \n characters in paragraph text.
 	LineBreak bool
+
+	// NoBreakBefore joins fragments of the same logical word across style,
+	// font, script or bidi measurement splits. It does not suppress explicit
+	// breaks, CJK opportunities or emergency character breaking.
+	NoBreakBefore bool
 
 	// OriginalText holds the pre-shaping Unicode text for this word when a
 	// shaper (currently ShapeArabic) substituted glyph-form codepoints. The

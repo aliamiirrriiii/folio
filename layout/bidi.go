@@ -4,6 +4,7 @@
 package layout
 
 import (
+	fullbidi "github.com/carlos7ags/folio/internal/bidi"
 	"strings"
 	"unicode/utf8"
 
@@ -19,258 +20,335 @@ import (
 // The returned direction is the resolved base direction of the paragraph
 // (LTR or RTL), which callers use for the default alignment decision.
 //
-// Reordering operates at word granularity: each word is assigned the bidi
-// level of its first character, and words are placed into the visual
-// sequence according to the runs returned by bidi.Ordering. Within an
-// RTL run, the words appear in reverse logical order. Words with mixed
-// bidi levels (e.g. Hebrew+digits in a single token) are pre-split by
-// splitMixedBidiWord before reaching this function, so each word here
-// is directionally uniform.
-//
-// If the line contains only LTR text and the base direction is LTR, the
-// words are returned unchanged (fast path).
+// Ordering uses the complete UAX #9 embedding levels and L2 permutation.
+// Words that cross a resolved-level boundary are split and remeasured;
+// whitespace and formatting controls participate in the same permutation.
+// This preserves nested isolates and overrides, which parity-only runs
+// cannot represent.
 func resolveLineBidi(words []Word, base Direction) ([]Word, Direction) {
-	if len(words) == 0 {
-		return words, DirectionLTR
-	}
+	lines, direction := resolveParagraphBidi([][]Word{words}, base)
+	return lines[0], direction
+}
 
-	// Skip bidi processing if all words are empty or contain only
-	// whitespace/control characters (e.g. lineBreakMarker). The bidi
-	// library panics on Order().Direction() for content-free strings.
-	// Respect the base direction parameter so that the caller gets
-	// RTL alignment even for whitespace-only lines in an RTL paragraph.
-	hasContent := false
-	for _, w := range words {
-		for _, r := range w.Text {
-			if r > ' ' {
-				hasContent = true
-				break
+// resolveParagraphBidi retains embeddings, isolates, bracket pairs and weak
+// character context across line wrapping. Only UAX #9 L1/L2 run per line.
+func resolveParagraphBidi(lines [][]Word, base Direction) ([][]Word, Direction) {
+	inputs := make([]bidiLineInput, len(lines))
+	starts := make([]int, len(lines))
+	var text []rune
+	ends := make([]int, len(lines))
+	var breaks []int
+	for i, words := range lines {
+		inputs[i] = makeBidiLineInput(words)
+		starts[i] = len(text)
+		text = append(text, inputs[i].runes...)
+		// Wrapping consumes this gap visually, while UAX #9 still needs its
+		// logical separator. Zero-gap fragments must remain adjacent.
+		if len(words) > 0 && words[len(words)-1].SpaceAfter > 0 {
+			text = append(text, ' ')
+		}
+		ends[i] = len(text)
+		if len(text) > 0 && (len(breaks) == 0 || breaks[len(breaks)-1] < len(text)) {
+			breaks = append(breaks, len(text))
+		}
+	}
+	if len(text) == 0 {
+		return lines, paragraphDirection("", base)
+	}
+	level := -1
+	if base == DirectionLTR {
+		level = 0
+	} else if base == DirectionRTL {
+		level = 1
+	}
+	order, levels, paragraphLevel, err := fullbidi.ResolveLines(text, level, breaks)
+	if err != nil {
+		return lines, paragraphDirection(string(text), base)
+	}
+	direction := DirectionLTR
+	if paragraphLevel%2 == 1 {
+		direction = DirectionRTL
+	}
+	result := make([][]Word, len(lines))
+	for i, words := range lines {
+		start, end := starts[i], starts[i]+len(inputs[i].runes)
+		var lineOrder []int
+		for _, pos := range order[start:ends[i]] {
+			if pos >= start && pos < end {
+				lineOrder = append(lineOrder, pos-start)
 			}
 		}
-		if hasContent {
-			break
-		}
+		result[i] = applyLineBidi(words, inputs[i], lineOrder, levels[start:end])
 	}
-	if !hasContent {
-		fallback := DirectionLTR
-		if base == DirectionRTL {
-			fallback = DirectionRTL
-		}
-		return words, fallback
-	}
+	return result, direction
+}
 
-	// Separate inline-block words (Text=="") from text words. Inline
-	// blocks don't participate in bidi — they have no directional text.
-	// We record their original indices so we can splice them back into
-	// the visual output at the correct positions after reordering.
-	type span struct{ start, end int }
-	spans := make([]span, len(words))
-	inlineAt := make(map[int]bool) // word indices that are inline blocks
-	var sb strings.Builder
-	runePos := 0
-	textWordCount := 0
+type bidiLineInput struct {
+	spans  []bidiSpan
+	gaps   map[int]float64
+	runes  []rune
+	owners []int
+}
+
+func makeBidiLineInput(words []Word) bidiLineInput {
+	spans := make([]bidiSpan, len(words))
+	gaps := make(map[int]float64)
+	var runes []rune
+	var owners []int
+	textCount := 0
 	for i, w := range words {
 		if w.InlineBlock != nil || w.Text == "" {
-			// Inline-block or empty word: assign a zero-width span at the
-			// current rune position. It won't overlap any bidi run but we
-			// handle it in the splice pass below.
-			inlineAt[i] = true
-			spans[i] = span{runePos, runePos}
+			spans[i] = bidiSpan{len(runes), len(runes)}
 			continue
 		}
-		if textWordCount > 0 {
-			sb.WriteByte(' ')
-			runePos++
+		if textCount > 0 && i > 0 && words[i-1].SpaceAfter > 0 {
+			gaps[len(runes)] = words[i-1].SpaceAfter
+			runes = append(runes, ' ')
+			owners = append(owners, -1)
 		}
-		spans[i].start = runePos
-		sb.WriteString(w.Text)
-		runePos += utf8.RuneCountInString(w.Text)
-		spans[i].end = runePos
-		textWordCount++
-	}
-	lineText := sb.String()
-
-	// Run the bidi algorithm.
-	var p bidi.Paragraph
-	var opts []bidi.Option
-	switch base {
-	case DirectionRTL:
-		opts = append(opts, bidi.DefaultDirection(bidi.RightToLeft))
-	case DirectionLTR:
-		opts = append(opts, bidi.DefaultDirection(bidi.LeftToRight))
-		// DirectionAuto: no option → auto-detect, LTR fallback.
-	}
-	if _, err := p.SetString(lineText, opts...); err != nil {
-		return words, DirectionLTR
-	}
-
-	ord, err := p.Order()
-	if err != nil {
-		return words, DirectionLTR
-	}
-
-	// Resolve the base direction from the Ordering.
-	resolved := DirectionLTR
-	if ord.Direction() == bidi.RightToLeft {
-		resolved = DirectionRTL
-	}
-	// Ordering.Direction() reports the first run, not the paragraph
-	// level: a right-to-left line that merely opens with a numeral -- a
-	// numbered Farsi heading, "۴. جدول هزینه‌ها" -- comes back
-	// LeftToRight, and the whole line was then laid out from the left
-	// edge. Resolve the paragraph direction from the text instead.
-	resolved = paragraphDirection(lineText, base)
-
-	// Fast path: single LTR run covering the whole line — no reordering.
-	if ord.NumRuns() == 1 {
-		r := ord.Run(0)
-		if r.Direction() == bidi.LeftToRight {
-			return words, resolved
+		spans[i].start = len(runes)
+		for _, r := range w.Text {
+			runes = append(runes, r)
+			if isBidiFormattingRune(r) {
+				owners = append(owners, -1)
+			} else {
+				owners = append(owners, i)
+			}
 		}
+		spans[i].end = len(runes)
+		textCount++
 	}
+	return bidiLineInput{spans: spans, gaps: gaps, runes: runes, owners: owners}
+}
 
-	// Map visual runs back to text words. Each run covers a rune range
-	// in lineText; we find which text words overlap that range and
-	// collect them in visual order. Within an RTL run the overlapping
-	// words are appended in reverse logical order (last first).
-	//
-	// The bidi library's Order() returns runs in reading order: for an
-	// LTR paragraph that is left-to-right (Run 0 = leftmost), but for
-	// an RTL paragraph it is right-to-left (Run 0 = rightmost). Since
-	// the layout engine always places words at increasing X from the
-	// left, we traverse runs in reverse for RTL paragraphs so that the
-	// first collected word lands at the page's left edge.
-	numRuns := ord.NumRuns()
+func applyLineBidi(words []Word, input bidiLineInput, order, levels []int) []Word {
+	spans, gaps, runes, owners := input.spans, input.gaps, input.runes, input.owners
+	// A word can cross resolved levels at a bracket or an override. Split
+	// those rune-painted words here so each part can occupy its own visual
+	// position. Keeping "[API" indivisible strands the opening bracket at
+	// one edge and incorrectly drags API past the next Latin word.
+	words, spans, owners = splitWordsAtBidiLevels(words, spans, owners, levels, runes)
 	visual := make([]Word, 0, len(words))
-	// Logical index of each visual word, so inter-word gaps can be
-	// reassigned after reordering (see respaceVisual below).
 	visualIdx := make([]int, 0, len(words))
-	placed := make(map[int]bool, len(words)) // tracks which word indices have been placed
-
-	// Assign every word to exactly one run: the one holding its first
-	// rune. Testing for overlap instead put a word in each run it
-	// touched, so which run "won" depended on traversal order — a line
-	// of standalone Arabic-Indic numerals and operators
-	// ("۳ + ۴ = ۷") had its digits collected into one cluster and its
-	// operators into another.
-	wordRun := make([]int, len(words))
-	for i := range wordRun {
-		wordRun[i] = -1
-	}
-	for ri := 0; ri < numRuns; ri++ {
-		r := ord.Run(ri)
-		rStart, rEnd := r.Pos()
-		for wi, sp := range spans {
-			if inlineAt[wi] || wordRun[wi] >= 0 {
-				continue
-			}
-			// Run.Pos() is inclusive at both ends -- a single-rune run
-			// reports [0,0] -- while spans are half-open.
-			if sp.end > sp.start && sp.start >= rStart && sp.start <= rEnd {
-				wordRun[wi] = ri
+	placed := make([]bool, len(words))
+	appendWord := func(wi int) {
+		if placed[wi] {
+			return
+		}
+		placed[wi] = true
+		w := words[wi]
+		if w.InlineBlock == nil && w.Text != "" {
+			text := visualWordText(runes, order, levels, spans[wi])
+			if len(w.GIDs) == 0 {
+				if w.OriginalText == "" && text != w.Text {
+					w.OriginalText = w.Text
+				}
+				w.Text = text
+				w.VisualOrder = true
+			} else if hasArabicScript([]rune(w.Text)) {
+				reorientArabicGlyphs(&w, levels[spans[wi].start])
 			}
 		}
+		visual = append(visual, w)
+		visualIdx = append(visualIdx, wi)
 	}
-
-	runStart, runEnd, runStep := 0, numRuns, 1
-	if resolved == DirectionRTL {
-		runStart, runEnd, runStep = numRuns-1, -1, -1
-	}
-
-	for ri := runStart; ri != runEnd; ri += runStep {
-		run := ord.Run(ri)
-		runDir := run.Direction()
-
-		// Collect indices of text words that overlap this run's rune range.
-		var indices []int
-		for wi := range spans {
-			if inlineAt[wi] {
-				continue
-			}
-			if wordRun[wi] == ri {
-				indices = append(indices, wi)
-			}
+	for _, pos := range order {
+		wi := owners[pos]
+		if wi < 0 || placed[wi] {
+			continue
 		}
+		for ib := wi - 1; ib >= 0 && spans[ib].start == spans[ib].end && !placed[ib]; ib-- {
+			appendWord(ib)
+		}
+		appendWord(wi)
+		for ib := wi + 1; ib < len(words) && spans[ib].start == spans[ib].end && !placed[ib]; ib++ {
+			appendWord(ib)
+		}
+	}
+	for i := range words {
+		appendWord(i)
+	}
+	respaceVisual(visual, visualIdx, spans, gaps, order)
+	return visual
+}
 
-		// A word that straddles a run boundary overlaps both runs, and
-		// without this guard it is appended once per run and painted
-		// twice: "(۹٪)" between two Farsi words came out as
-		// "(۹٪) (۹٪)". Keep the first placement in visual traversal
-		// order and skip the rest.
-		if runDir == bidi.RightToLeft {
-			for j := len(indices) - 1; j >= 0; j-- {
-				wi := indices[j]
-				if placed[wi] {
-					continue
-				}
-				w := words[wi]
-				if !enclosesStrongLTR(w.Text) {
-					w.Text = mirrorBrackets(w.Text)
-				}
-				// The shaper leaves its glyphs in visual order on GIDs.
-				// A word it never took — "[...]", "«»", or Arabic the
-				// font could not cover — is still logical and is painted
-				// left to right, so once mirrored "[...]" showed as
-				// "]...[" and "[...]،" put the comma on the wrong side.
-				// Reverse it the way the shaper would have.
-				if len(w.GIDs) == 0 && !hasStrongLTR([]rune(w.Text)) {
-					w.Text = reverseVisual(w.Text)
-					w.VisualOrder = true
-					if w.OriginalText == "" && w.Text != words[wi].Text {
-						w.OriginalText = words[wi].Text
-					}
-				}
-				// Attach any inline-block words that immediately preceded
-				// this text word in logical order (they travel with it).
-				for ib := wi - 1; ib >= 0 && inlineAt[ib] && !placed[ib]; ib-- {
-					visual = append(visual, words[ib])
-					visualIdx = append(visualIdx, ib)
-					placed[ib] = true
-				}
-				visual = append(visual, w)
-				visualIdx = append(visualIdx, wi)
-				placed[wi] = true
-				// Attach trailing inline-blocks.
-				for ib := wi + 1; ib < len(words) && inlineAt[ib] && !placed[ib]; ib++ {
-					visual = append(visual, words[ib])
-					visualIdx = append(visualIdx, ib)
-					placed[ib] = true
-				}
+// The Arabic shaper emits its usual RTL glyph order before bidi levels
+// are known. Explicit overrides can require the opposite direction. Reorder
+// clusters, not raw marks, while preserving the glyph-to-source mapping.
+func reorientArabicGlyphs(w *Word, level int) {
+	if len(w.GIDRunes) != len(w.GIDs) {
+		return
+	}
+	strongRTL := false
+	for _, r := range w.GIDRunes {
+		props, _ := bidi.LookupRune(r)
+		if props.Class() == bidi.R || props.Class() == bidi.AL {
+			strongRTL = true
+		}
+	}
+	if strongRTL && level%2 == 0 {
+		// LRO changes the joining direction too. Moving already-shaped
+		// glyphs keeps the original contextual forms and disconnects
+		// letters. Shape the reversed logical clusters in the shaper's
+		// RTL convention to obtain forms for the LTR visual sequence.
+		logical := strings.Map(func(r rune) rune {
+			if isBidiFormattingRune(r) {
+				return -1
+			}
+			return r
+		}, w.Text)
+		if gids, src, ok := ShapeArabicWithEmbedded(reverseVisual(logical), w.Embedded); ok {
+			w.GIDs, w.GIDRunes = gids, src
+			w.Width = w.Embedded.MeasureGIDs(gids, w.FontSize)
+			if len(gids) > 1 {
+				w.Width += w.LetterSpacing * float64(len(gids)-1)
 			}
 		} else {
-			for _, wi := range indices {
-				if placed[wi] {
-					continue
-				}
-				// Attach preceding inline-blocks.
-				for ib := wi - 1; ib >= 0 && inlineAt[ib] && !placed[ib]; ib-- {
-					visual = append(visual, words[ib])
-					visualIdx = append(visualIdx, ib)
-					placed[ib] = true
-				}
-				visual = append(visual, words[wi])
-				visualIdx = append(visualIdx, wi)
-				placed[wi] = true
-				// Attach trailing inline-blocks.
-				for ib := wi + 1; ib < len(words) && inlineAt[ib] && !placed[ib]; ib++ {
-					visual = append(visual, words[ib])
-					visualIdx = append(visualIdx, ib)
-					placed[ib] = true
+			w.GIDs, w.GIDRunes = reorderArabicVisual(w.GIDRunes, w.GIDs)
+		}
+	} else if !strongRTL && level%2 == 1 {
+		// RLO gives digits an odd level; ordinary RTL numbers remain even.
+		// Reverse base/mark clusters here without the number-block exception.
+		var starts []int
+		for i, r := range w.GIDRunes {
+			if i == 0 || !isCombiningRune(r) {
+				starts = append(starts, i)
+			}
+		}
+		starts = append(starts, len(w.GIDs))
+		var gids []uint16
+		var sources []rune
+		for i := len(starts) - 2; i >= 0; i-- {
+			gids = append(gids, w.GIDs[starts[i]:starts[i+1]]...)
+			sources = append(sources, w.GIDRunes[starts[i]:starts[i+1]]...)
+		}
+		w.GIDs, w.GIDRunes = gids, sources
+	}
+	// Arabic shaping mirrors punctuation assuming RTL. Even-level runs
+	// need the original glyph orientation, including Arabic under LRO.
+	if level%2 == 0 && w.Embedded != nil {
+		w.GIDs = append([]uint16(nil), w.GIDs...)
+		w.GIDRunes = append([]rune(nil), w.GIDRunes...)
+		for i, r := range w.GIDRunes {
+			if unmirrored, ok := bidiMirrorMap[r]; ok {
+				if gid := w.Embedded.Face().GlyphIndex(unmirrored); gid != 0 {
+					w.GIDs[i] = gid
+					w.GIDRunes[i] = unmirrored
 				}
 			}
 		}
 	}
+	projectArabicMarkStyles(w, strongRTL && level%2 == 0)
 
-	// Append any remaining inline-block words that weren't adjacent to
-	// any text word (e.g., a line with only inline elements).
-	for i, w := range words {
-		if !placed[i] {
-			visual = append(visual, w)
+}
+
+func splitWordsAtBidiLevels(words []Word, spans []bidiSpan, owners, levels []int, runes []rune) ([]Word, []bidiSpan, []int) {
+	var out []Word
+	var outSpans []bidiSpan
+	owners = append([]int(nil), owners...)
+	for wi, w := range words {
+		span := spans[wi]
+		cuts := []int{span.start}
+		if w.InlineBlock == nil {
+			for pos := span.start + 1; pos < span.end; pos++ {
+				if levels[pos] != levels[pos-1] && (!isCombiningRune(runes[pos]) || isBidiFormattingRune(runes[pos])) {
+					cuts = append(cuts, pos)
+				}
+			}
+		}
+		cuts = append(cuts, span.end)
+		for j := 0; j+1 < len(cuts); j++ {
+			a, b := cuts[j], cuts[j+1]
+			sub := w
+			if len(cuts) > 2 {
+				sub.Text = string(runes[a:b])
+				sub.OriginalText = sub.Text
+				sub.arabicSourceMarkStyles = sliceArabicSourceMarkStyles(w.arabicSourceMarkStyles, a-span.start, b-span.start)
+				sub.arabicMarkStyles, sub.arabicMarkResources = nil, nil
+				if j > 0 {
+					sub.LineBreak = false
+				}
+				if j+2 < len(cuts) {
+					sub.SpaceAfter = 0
+				}
+				if sub.Embedded != nil || sub.Font != nil {
+					if len(w.GIDs) > 0 {
+						sub.GIDs = nil
+						sub.GIDRunes = nil
+						run := wordToRun(sub)
+						shapeAndMeasureWord(&sub, run, runMeasurer(run))
+					} else {
+						sub.Width = runMeasurer(wordToRun(sub)).MeasureString(sub.Text, sub.FontSize)
+						if b-a > 1 {
+							sub.Width += sub.LetterSpacing * float64(b-a-1)
+						}
+					}
+				} else if span.end > span.start {
+					sub.Width = w.Width * float64(b-a) / float64(span.end-span.start)
+				}
+			}
+			if len(cuts) > 2 {
+				projectArabicMarkStyles(&sub, false)
+			}
+			for pos := a; pos < b; pos++ {
+				if !isBidiFormattingRune(runes[pos]) {
+					owners[pos] = len(out)
+				}
+			}
+			out = append(out, sub)
+			outSpans = append(outSpans, bidiSpan{a, b})
 		}
 	}
+	return out, outSpans, owners
+}
 
-	respaceVisual(visual, visualIdx, words)
-	return visual, resolved
+// visualWordText applies the actual character permutation, including explicit
+// overrides. Combining marks travel with their base (L3); mirrored glyphs are
+// chosen from each character's resolved level (L4).
+func visualWordText(runes []rune, order, levels []int, span bidiSpan) string {
+	cluster := make(map[int]int)
+	ends := make(map[int]int)
+	for i := span.start; i < span.end; i++ {
+		base := i
+		if i > span.start && isCombiningRune(runes[i]) && !isBidiFormattingRune(runes[i]) {
+			base = cluster[i-1]
+		}
+		cluster[i] = base
+		ends[base] = i + 1
+	}
+	used := make(map[int]bool)
+	var out strings.Builder
+	for _, pos := range order {
+		if pos < span.start || pos >= span.end {
+			continue
+		}
+		start := cluster[pos]
+		if used[start] {
+			continue
+		}
+		used[start] = true
+		for i := start; i < ends[start]; i++ {
+			r := runes[i]
+			if isBidiFormattingRune(r) {
+				continue
+			}
+			if levels[i]%2 == 1 {
+				if mirrored, ok := bidiMirrorMap[r]; ok {
+					r = mirrored
+				}
+			}
+			out.WriteRune(r)
+		}
+	}
+	return out.String()
+}
+
+func isBidiFormattingRune(r rune) bool {
+	switch r {
+	case 0x061c, 0x200e, 0x200f, 0x202a, 0x202b, 0x202c, 0x202d, 0x202e, 0x2066, 0x2067, 0x2068, 0x2069:
+		return true
+	}
+	return false
 }
 
 // splitMixedBidiWord checks if a word contains characters at different
@@ -525,60 +603,51 @@ func mirrorBrackets(s string) string {
 	return sb.String()
 }
 
-// respaceVisual reassigns inter-word spacing after bidi reordering.
-//
-// SpaceAfter belongs to the gap between two words, but it is stored on
-// the logically earlier one. Reversing a right-to-left run therefore
-// carries every gap to the wrong side. It goes unnoticed while all the
-// gaps are one space wide; it shows the moment they differ, which is
-// what glueAdjacentRuns does at an inline boundary: "با <b>تأکید</b>»"
-// lost the space before the bold and gained one after it.
-//
-// For each adjacent visual pair, the gap is whichever of the two comes
-// first in logical order — that is the word the space was recorded on.
-func respaceVisual(visual []Word, visualIdx []int, words []Word) {
+type bidiSpan struct{ start, end int }
+
+// respaceVisual follows the actual whitespace characters through bidi
+// reordering. The logically smaller adjacent word is insufficient: a
+// number split across font runs has zero-width internal boundaries, and
+// its visual neighbour can be several words away in logical order.
+func respaceVisual(visual []Word, visualIdx []int, spans []bidiSpan, gaps map[int]float64, order []int) {
 	if len(visual) != len(visualIdx) {
 		return
 	}
-	spacing := make([]float64, len(visual))
+	rank := make(map[int]int, len(order))
+	for i, pos := range order {
+		rank[pos] = i
+	}
 	for i := 0; i+1 < len(visual); i++ {
 		a, b := visualIdx[i], visualIdx[i+1]
-		if a > b {
-			a = b
+		if spans[a].start == spans[a].end || spans[b].start == spans[b].end {
+			continue
 		}
-		if a >= 0 && a < len(words) {
-			spacing[i] = words[a].SpaceAfter
+		right, left := -1, len(order)
+		for pos := spans[a].start; pos < spans[a].end; pos++ {
+			if rank[pos] > right {
+				right = rank[pos]
+			}
 		}
-	}
-	if n := len(visual); n > 0 {
-		spacing[n-1] = visual[n-1].SpaceAfter
-	}
-	for i := range visual {
-		visual[i].SpaceAfter = spacing[i]
+		for pos := spans[b].start; pos < spans[b].end; pos++ {
+			if rank[pos] < left {
+				left = rank[pos]
+			}
+		}
+		visual[i].SpaceAfter = 0
+		for pos, width := range gaps {
+			if rank[pos] > right && rank[pos] < left {
+				visual[i].SpaceAfter += width
+			}
+		}
 	}
 }
 
-// paragraphDirection is the paragraph embedding direction the words were
-// ordered for, which has to be the one x/text used or the runs are
-// walked from the wrong end.
-//
-// An explicit right-to-left base is that direction: despite its doc
-// comment, bidi.DefaultDirection(RightToLeft) hands x/text an embedding
-// level of 1 and rules P2/P3 never run — the CSS meaning of
-// direction:rtl. Resolving the same line from its first strong
-// character instead disagreed with the ordering whenever a Farsi
-// paragraph opened with a Latin word: "NDA: متن" walked RTL runs in LTR
-// order and painted the colon at the far right with "NDA" at the far
-// left.
-//
-// For every other base x/text does run P2 and P3, so the direction is
-// that of the first strong character and base is only the fallback
-// when the text has none. That includes an explicit left-to-right
-// base, for which x/text offers no override: Hebrew set to
-// direction:ltr still lays out right to left.
+// paragraphDirection returns the explicit paragraph direction, or applies
+// first-strong detection for DirectionAuto. resolveLineBidi gives x/text
+// the same explicit base directly to the full Unicode resolver.
 func paragraphDirection(text string, base Direction) Direction {
-	if base == DirectionRTL {
-		return DirectionRTL
+	if base != DirectionAuto {
+		return base
 	}
 	for _, r := range text {
 		props, _ := bidi.LookupRune(r)

@@ -12,6 +12,7 @@ import (
 
 	"golang.org/x/net/html"
 	"golang.org/x/net/html/atom"
+	"golang.org/x/text/unicode/bidi"
 )
 
 // computeElementStyle resolves the style for an element node.
@@ -31,8 +32,15 @@ func (c *converter) computeElementStyle(n *html.Node, parent computedStyle) comp
 		case "ltr":
 			style.Direction = layout.DirectionLTR
 		case "auto":
-			style.Direction = layout.DirectionAuto
+			style.Direction = autoElementDirection(n, parent.Direction)
 		}
+	}
+
+	if n.DataAtom == atom.Bdi && getAttr(n, "dir") == "" {
+		style.Direction = autoElementDirection(n, parent.Direction)
+	}
+	if getAttr(n, "dir") != "" && n.DataAtom != atom.Bdo {
+		style.UnicodeBidi = "isolate"
 	}
 
 	// Collect all CSS declarations from the matched stylesheet rules and
@@ -164,6 +172,12 @@ func (c *converter) applyTagDefaults(n *html.Node, style *computedStyle) {
 	case atom.P:
 		style.MarginTopLength = &cssLength{Value: 12, Unit: "pt"} // 1em at 16px → 16*0.75
 		style.MarginBottomLength = &cssLength{Value: 12, Unit: "pt"}
+	case atom.Bdi:
+		style.Display = "inline"
+		style.UnicodeBidi = "isolate"
+	case atom.Bdo:
+		style.Display = "inline"
+		style.UnicodeBidi = "bidi-override"
 	case atom.Span:
 		// CSS 2.1 §9.2.2: <span> is inline by default. Without this,
 		// the inherited Display="block" leaks through and walkChildren
@@ -618,3 +632,49 @@ func (c *converter) getCounter(name string) int {
 
 // parseTransform parses a CSS transform value like "rotate(45deg) scale(1.5)"
 // into a slice of layout.TransformOp.
+
+// HTML dir=auto resolves from the first strong descendant text, excluding
+// descendants that establish their own directional scope. Resolve before CSS
+// so text-align:start/end sees the computed direction and author CSS still wins.
+func autoElementDirection(root *html.Node, fallback layout.Direction) layout.Direction {
+	var scan func(*html.Node) (layout.Direction, bool)
+	scan = func(n *html.Node) (layout.Direction, bool) {
+		if n.Type == html.ElementNode {
+			switch n.DataAtom {
+			case atom.Script, atom.Style, atom.Textarea:
+				return fallback, false
+			case atom.Bdi:
+				if n != root {
+					return fallback, false
+				}
+			}
+			if n != root && getAttr(n, "dir") != "" {
+				return fallback, false
+			}
+		}
+		if n.Type == html.TextNode {
+			for _, r := range n.Data {
+				props, _ := bidi.LookupRune(r)
+				switch props.Class() {
+				case bidi.L:
+					return layout.DirectionLTR, true
+				case bidi.R, bidi.AL:
+					return layout.DirectionRTL, true
+				}
+			}
+		}
+		for child := n.FirstChild; child != nil; child = child.NextSibling {
+			if dir, ok := scan(child); ok {
+				return dir, true
+			}
+		}
+		return fallback, false
+	}
+	if dir, ok := scan(root); ok {
+		return dir
+	}
+	if fallback == layout.DirectionRTL {
+		return fallback
+	}
+	return layout.DirectionLTR
+}

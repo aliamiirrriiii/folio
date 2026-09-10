@@ -169,7 +169,7 @@ func (c *converter) populateList(n *html.Node, list *layout.List, style computed
 		// and indentation for the common case. Use if/else (not continue) so
 		// the shared counter pop below runs for both paths.
 		if !hasBox && !liHasBlockFlowChildren(c, child, liStyle) {
-			runs := c.collectListItemRuns(child, style)
+			runs := c.collectListItemRuns(child, liStyle)
 			if nestedList != nil {
 				if len(runs) == 0 {
 					runs = []layout.TextRun{{Text: " ", Font: font.Helvetica, FontSize: style.FontSize}}
@@ -188,7 +188,11 @@ func (c *converter) populateList(n *html.Node, list *layout.List, style computed
 				// (Step 2's equivalent) for nested lists reached here.
 				// The element path's nested list goes through
 				// convertElement, which already handles both.
-				nestedStyle := c.computeElementStyle(nestedList, style)
+				nestedStyle := c.computeElementStyle(nestedList, liStyle)
+				// This fast path does not call convertList, so propagate the
+				// nested element's own direction and inherited text styles here.
+				sub.SetDirection(nestedStyle.Direction)
+				sub.SetLeading(nestedStyle.LineHeight)
 				nestedStyle.CounterReset = withImplicitListItemReset(nestedStyle.CounterReset)
 				for _, cr := range nestedStyle.CounterReset {
 					c.resetCounter(cr.Name, cr.Value)
@@ -196,7 +200,7 @@ func (c *converter) populateList(n *html.Node, list *layout.List, style computed
 				for _, ci := range nestedStyle.CounterIncrement {
 					c.incrementCounter(ci.Name, ci.Value)
 				}
-				c.populateList(nestedList, sub, style)
+				c.populateList(nestedList, sub, nestedStyle)
 				for _, cr := range nestedStyle.CounterReset {
 					c.popCounter(cr.Name)
 				}

@@ -118,7 +118,10 @@ func (c *converter) resolveFontPair(style computedStyle) (*font.Standard, *font.
 // or an @font-face-matched embedded font.
 func (c *converter) resolveMarginBoxFont(mbc MarginBoxContent, bodyEmbedded *font.EmbeddedFont) (*font.Standard, *font.EmbeddedFont) {
 	if mbc.FontFamily == "" && mbc.FontStyle == "" && mbc.FontWeight == 0 {
-		return nil, bodyEmbedded
+		if bodyEmbedded != nil || font.CanEncodeWinAnsi(mbc.Content) {
+			return nil, bodyEmbedded
+		}
+		return nil, c.getFallbackFont()
 	}
 	style := computedStyle{FontFamily: "helvetica", FontWeight: 400, FontStyle: "normal"}
 	if mbc.FontFamily != "" {
@@ -130,7 +133,11 @@ func (c *converter) resolveMarginBoxFont(mbc MarginBoxContent, bodyEmbedded *fon
 	if mbc.FontStyle != "" {
 		style.FontStyle = mbc.FontStyle
 	}
-	return c.resolveFontPair(style)
+	std, emb := c.resolveFontPair(style)
+	if emb == nil && !font.CanEncodeWinAnsi(mbc.Content) {
+		return nil, c.getFallbackFont()
+	}
+	return std, emb
 }
 
 // matchEmbeddedFont returns the @font-face whose declared weight is the

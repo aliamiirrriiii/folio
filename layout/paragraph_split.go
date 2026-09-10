@@ -32,7 +32,19 @@ import "slices"
 // — not pre-wrapped). Callers that want stable line counts should
 // re-lay at the same width they passed to SplitAfterLine.
 func (p *Paragraph) SplitAfterLine(n int, maxWidth float64) (head, tail *Paragraph) {
-	lines := p.Layout(maxWidth)
+	// Clone logical words. Layout returns painted order with bidi controls
+	// removed, which would reshape and reorder the continuation a second time.
+	measured, _ := p.measureWords(maxWidth)
+	wordLines := p.wrapWords(measured, maxWidth)
+	if p.ellipsis && len(wordLines) > 1 {
+		// An ellipsis paragraph renders one line. Preserve its complete logical
+		// source and let the cloned paragraph apply truncation when rendered.
+		wordLines = [][]Word{measured}
+	}
+	lines := make([]Line, len(wordLines))
+	for i, words := range wordLines {
+		lines[i].Words = words
+	}
 	if n <= 0 {
 		// Tail is the entire paragraph — preserves both spacings,
 		// since cloneWithWords already propagates spaceAfter and we
@@ -53,6 +65,8 @@ func (p *Paragraph) SplitAfterLine(n int, maxWidth float64) (head, tail *Paragra
 
 	head = p.cloneWithWords(headWords)
 	tail = p.cloneWithWords(tailWords)
+	head.bidiAfter = concatBidiWords(tailWords, p.bidiAfter)
+	tail.bidiBefore = concatBidiWords(p.bidiBefore, headWords)
 
 	// cloneWithWords does not propagate spaceBefore (it's used for
 	// page-split tails where spaceBefore is unwanted). For SplitAfterLine
@@ -104,18 +118,14 @@ func (p *Paragraph) PlanLayout(area LayoutArea) LayoutPlan {
 
 	lineHeight := maxFontSize * p.leading
 	wordLines := p.wrapWords(measured, area.Width)
+	// Keep logical words for continuation; reordered visual words must
+	// never be fed back into the shaper as a new logical paragraph.
+	logicalLines := slices.Clone(wordLines)
 
 	// Bidi reordering: resolve the paragraph's base direction and
 	// reorder each line's words into visual order for correct
 	// left-to-right rendering of RTL and mixed-direction text.
-	resolvedDir := DirectionLTR
-	for i, wl := range wordLines {
-		reordered, dir := resolveLineBidi(wl, p.direction)
-		wordLines[i] = reordered
-		if i == 0 {
-			resolvedDir = dir
-		}
-	}
+	wordLines, resolvedDir := p.resolveBidiLines(wordLines)
 	// When direction is explicitly set (CSS direction:rtl or HTML
 	// dir="rtl"), use it for alignment even if bidi resolved LTR.
 	if p.direction != DirectionAuto {
@@ -229,7 +239,7 @@ func (p *Paragraph) PlanLayout(area LayoutArea) LayoutPlan {
 		if resolvedDir == DirectionRTL && !p.alignSet {
 			effectiveAlign = AlignRight
 		}
-		lastLine := info.isLast || i == splitIdx-1
+		lastLine := info.isLast
 		if p.textAlignLastSet && lastLine {
 			effectiveAlign = p.textAlignLast
 		}
@@ -238,8 +248,23 @@ func (p *Paragraph) PlanLayout(area LayoutArea) LayoutPlan {
 		// the start edge is the right one. Falling through to the
 		// default offset put the last line of every justified Persian
 		// paragraph against the left margin.
-		if effectiveAlign == AlignJustify && lastLine && resolvedDir == DirectionRTL {
+		if effectiveAlign == AlignJustify && lastLine && !p.textAlignLastSet && resolvedDir == DirectionRTL {
 			effectiveAlign = AlignRight
+		}
+		// Even explicit text-align-last:justify cannot expand a line with
+		// no real inter-word gap. CSS falls back to start alignment in that
+		// case; RTL start is the right edge, not the default x=0 origin.
+		if effectiveAlign == AlignJustify && lastLine && resolvedDir == DirectionRTL {
+			hasGap := false
+			for j := 0; j+1 < len(info.words); j++ {
+				if info.words[j].SpaceAfter > 0 {
+					hasGap = true
+					break
+				}
+			}
+			if !hasGap {
+				effectiveAlign = AlignRight
+			}
 		}
 		alignOffset := 0.0
 		switch effectiveAlign {
@@ -252,7 +277,10 @@ func (p *Paragraph) PlanLayout(area LayoutArea) LayoutPlan {
 
 		// Capture for closure.
 		capturedWords := slices.Clone(info.words)
-		capturedIsLast := info.isLast || i == splitIdx-1
+		capturedIsLast := info.isLast
+		if p.textAlignLastSet && p.textAlignLast == AlignJustify {
+			capturedIsLast = false
+		}
 		capturedWidth := lineMaxW
 		capturedAlign := effectiveAlign
 		capturedBg := p.background
@@ -319,9 +347,10 @@ func (p *Paragraph) PlanLayout(area LayoutArea) LayoutPlan {
 	// Build overflow paragraph from remaining words.
 	var overflowWords []Word
 	for i := splitIdx; i < len(infos); i++ {
-		overflowWords = append(overflowWords, infos[i].words...)
+		overflowWords = append(overflowWords, logicalLines[i]...)
 	}
 	overflow := p.cloneWithWords(overflowWords)
+	overflow.bidiBefore = appendBidiLines(p.bidiBefore, logicalLines[:splitIdx])
 	overflow.spaceBefore = 0 // no spaceBefore on continuation
 
 	return LayoutPlan{
@@ -382,6 +411,7 @@ func wordToRun(w Word) TextRun {
 // cloneWithWords creates a new Paragraph with the same style but different words.
 // Used to create overflow paragraphs during splitting.
 func (p *Paragraph) cloneWithWords(words []Word) *Paragraph {
+	words = splitArabicMarkWords(words)
 	// Reconstruct runs from words. Group consecutive words with identical
 	// styling into a single run. All Word-level styling fields must be
 	// compared and preserved to avoid losing baseline shift, letter spacing,
@@ -436,7 +466,7 @@ func (p *Paragraph) cloneWithWords(words []Word) *Paragraph {
 			// A word with LineBreak=true had a forced \n before it.
 			if w.LineBreak {
 				if sameRun {
-					cur.Text += "\n" + w.Text
+					cur.Text += "\n" + wordToRun(w).Text
 				} else {
 					// Style changes at line break: put \n at end of
 					// current run, flush it, start new run for w.
@@ -449,13 +479,22 @@ func (p *Paragraph) cloneWithWords(words []Word) *Paragraph {
 			}
 			if sameRun {
 				if prevSpaceAfter == 0 {
-					cur.Text += w.Text
+					cur.Text += wordToRun(w).Text
 				} else {
-					cur.Text += " " + w.Text
+					cur.Text += " " + wordToRun(w).Text
 				}
 			} else {
+				// A style/font boundary does not consume the logical space
+				// between its words. Preserve it in the preceding run so the
+				// next measurement does not glue the words during pagination.
+				if prevSpaceAfter > 0 && !curInline {
+					cur.Text += " "
+				}
 				runs = append(runs, cur)
 				cur = wordToRun(w)
+				if prevSpaceAfter > 0 && curInline && !isInline {
+					cur.Text = " " + cur.Text
+				}
 			}
 			prevSpaceAfter = w.SpaceAfter
 		}
@@ -463,6 +502,8 @@ func (p *Paragraph) cloneWithWords(words []Word) *Paragraph {
 	}
 
 	return &Paragraph{
+		bidiBefore:       slices.Clone(p.bidiBefore),
+		bidiAfter:        slices.Clone(p.bidiAfter),
 		runs:             runs,
 		leading:          p.leading,
 		align:            p.align,

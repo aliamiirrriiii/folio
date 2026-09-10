@@ -59,6 +59,9 @@ type MarkRecord struct {
 // no declared anchor yields a zero Anchor.
 type BaseRecord struct {
 	Anchors []Anchor
+	// AnchorPresent distinguishes NULL offsets from real (0,0) anchors.
+	// A nil slice preserves compatibility with manually constructed records.
+	AnchorPresent []bool
 }
 
 // CursiveRecord captures the entry/exit anchors a single glyph
@@ -859,6 +862,7 @@ func parseBaseArray(gpos []byte, off int, baseCov []uint16, markClassCount int, 
 	for i := 0; i < count && i < len(baseCov); i++ {
 		rowOff := off + 2 + i*rowSize
 		anchors := make([]Anchor, markClassCount)
+		present := make([]bool, markClassCount)
 		for c := 0; c < markClassCount; c++ {
 			aOffRaw := int(be16(gpos, rowOff+c*2))
 			if aOffRaw == 0 {
@@ -869,8 +873,9 @@ func parseBaseArray(gpos []byte, off int, baseCov []uint16, markClassCount int, 
 				continue
 			}
 			anchors[c] = anchor
+			present[c] = true
 		}
-		out[baseCov[i]] = BaseRecord{Anchors: anchors}
+		out[baseCov[i]] = BaseRecord{Anchors: anchors, AnchorPresent: present}
 	}
 }
 

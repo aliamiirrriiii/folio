@@ -120,10 +120,10 @@ func TestDirAutoAttribute(t *testing.T) {
 	if !ok {
 		t.Fatalf("expected *Paragraph, got %T", elems[0])
 	}
-	// dir="auto" should not set a forced direction — let the bidi
-	// algorithm auto-detect from the text content.
-	if p.Direction() != layout.DirectionAuto {
-		t.Errorf("dir=auto: got %v, want DirectionAuto", p.Direction())
+	// Resolve HTML auto before layout so inherited start/end alignment
+	// uses the same first-strong direction.
+	if p.Direction() != layout.DirectionLTR {
+		t.Errorf("dir=auto: got %v, want DirectionLTR", p.Direction())
 	}
 }
 

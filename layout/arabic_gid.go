@@ -57,16 +57,30 @@ func ShapeArabicWithEmbedded(s string, ef *font.EmbeddedFont) ([]uint16, []rune,
 	// slice it returns is what the glyphs correspond to one-for-one.
 	runes = applyLamAlef(runes)
 
-	gids := make([]uint16, len(runes))
+	gids := make([]uint16, 0, len(runes))
+	sources := make([]rune, 0, len(runes))
 	for i, r := range runes {
+		// Controls still participate in joining above, but are not ink.
+		// Fonts commonly omit their cmap entries; that must not reject an
+		// otherwise shapeable run. OriginalText retains them for extraction.
+		if isArabicFormatControl(r) {
+			continue
+		}
 		gid, ok := arabicGlyphFor(runes, i, r, face)
 		if !ok {
 			return nil, nil, false
 		}
-		gids[i] = gid
+		gids = append(gids, gid)
+		sources = append(sources, r)
 	}
-	gids, src := reorderArabicVisual(runes, gids)
+	gids, src := reorderArabicVisual(sources, gids)
 	return gids, src, true
+}
+
+// Unicode format controls carry layout semantics rather than visible ink.
+// Their effects are resolved by bidi/joining before the glyph stream is built.
+func isArabicFormatControl(r rune) bool {
+	return unicode.Is(unicode.Cf, r)
 }
 
 // hasStrongLTR reports a strong left-to-right character. A word mixing
@@ -74,6 +88,9 @@ func ShapeArabicWithEmbedded(s string, ef *font.EmbeddedFont) ([]uint16, []rune,
 // right-to-left run would paint the Latin backwards.
 func hasStrongLTR(runes []rune) bool {
 	for _, r := range runes {
+		if isArabicFormatControl(r) {
+			continue
+		}
 		if props, _ := bidi.LookupRune(r); props.Class() == bidi.L {
 			return true
 		}

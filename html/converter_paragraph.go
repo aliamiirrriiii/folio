@@ -214,7 +214,6 @@ func (c *converter) convertPre(n *html.Node, style computedStyle) []layout.Eleme
 		return nil
 	}
 
-	f := resolveFont(style)
 	lines := strings.Split(raw, "\n")
 
 	// Strip leading/trailing empty lines.
@@ -236,7 +235,7 @@ func (c *converter) convertPre(n *html.Node, style computedStyle) []layout.Eleme
 		}
 		// Replace tabs with spaces.
 		line = strings.ReplaceAll(line, "\t", "    ")
-		p := layout.NewParagraph(line, f, style.FontSize)
+		p := c.buildParagraphFromRuns(c.splitTextByFont(line, style), style)
 		p.SetLeading(1.4)
 		div.Add(p)
 	}
@@ -327,7 +326,9 @@ func (c *converter) collectRunsFromNode(child *html.Node, parentStyle computedSt
 			return nil
 		}
 
-		childRuns := c.collectRuns(child, childStyle)
+		scopeStyle := childStyle
+		childStyle.UnicodeBidi = ""
+		childRuns := scopeBidiRuns(c.collectRuns(child, childStyle), scopeStyle)
 		// Propagate href from <a> elements to all child runs.
 		if child.DataAtom == atom.A {
 			href := getAttr(child, "href")
@@ -410,6 +411,30 @@ func (c *converter) collectListItemRuns(li *html.Node, style computedStyle) []la
 			}
 			runs = append(runs, childRuns...)
 		}
+	}
+	return runs
+}
+
+// A bidi scope belongs to the inline element, including nested style runs.
+// Wrapping each leaf separately changes punctuation ownership and isolate order.
+func scopeBidiRuns(runs []layout.TextRun, style computedStyle) []layout.TextRun {
+	marker := applyUnicodeBidi("\x00", style)
+	parts := strings.SplitN(marker, "\x00", 2)
+	if len(parts) != 2 || (parts[0] == "" && parts[1] == "") {
+		return runs
+	}
+	first, last := -1, -1
+	for i := range runs {
+		if runs[i].Text != "" {
+			if first < 0 {
+				first = i
+			}
+			last = i
+		}
+	}
+	if first >= 0 {
+		runs[first].Text = parts[0] + runs[first].Text
+		runs[last].Text += parts[1]
 	}
 	return runs
 }

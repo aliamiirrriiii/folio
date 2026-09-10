@@ -3,7 +3,11 @@
 
 package layout
 
-import "github.com/carlos7ags/folio/font"
+import (
+	"unicode"
+
+	"github.com/carlos7ags/folio/font"
+)
 
 // Arabic contextual shaping via Unicode Presentation Forms-B substitution.
 //
@@ -49,12 +53,23 @@ type arabicForms struct {
 	medial   rune
 }
 
-// getJoiningType returns the joining type for a rune. Only Arabic block
-// characters (U+0600–U+06FF) and a few Farsi additions are classified;
-// everything else returns jtNone.
+// getJoiningType classifies Arabic/Farsi letters, combining marks and
+// joining controls; other visible characters break a joining sequence.
 func getJoiningType(r rune) joiningType {
-	// Arabic diacritics (tashkeel) are transparent.
-	if r >= 0x0610 && r <= 0x061A || r >= 0x064B && r <= 0x065F ||
+	// ZWJ requests joining; ZWNJ deliberately remains non-joining.
+	// Directional formatting controls have no glyph and must not break
+	// cursive connections between the surrounding letters.
+	if r == '\u200D' {
+		return jtDual
+	}
+	if isArabicFormatControl(r) && r != '\u200C' {
+		return jtTransparent
+	}
+	// Combining marks, including Arabic Extended-A/B diacritics, do
+	// not interrupt joining. Restricting this to the original Arabic
+	// block disconnects otherwise valid decomposed/marked input.
+	if unicode.Is(unicode.Mn, r) || unicode.Is(unicode.Me, r) ||
+		r >= 0x0610 && r <= 0x061A || r >= 0x064B && r <= 0x065F ||
 		r == 0x0670 || r >= 0x06D6 && r <= 0x06ED {
 		return jtTransparent
 	}
@@ -64,7 +79,10 @@ func getJoiningType(r rune) joiningType {
 		if f.initial != 0 {
 			return jtDual // has initial form → dual-joining
 		}
-		return jtRight // only isolated+final → right-joining
+		if f.final != 0 {
+			return jtRight // isolated+final → right-joining
+		}
+		return jtNone // standalone hamza has only an isolated form
 	}
 
 	// Known right-joining characters not in the forms table.
@@ -469,13 +487,15 @@ func applyLamAlef(runes []rune) []rune {
 				if useFinal {
 					if lig, ok := lamAlefFinalLigatures[runes[next]]; ok {
 						out = append(out, lig)
-						// Skip transparent chars between lam and alef, then skip alef.
+						// Preserve marks between lam and alef on the ligature.
+						out = append(out, runes[i+1:next]...)
 						i = next
 						continue
 					}
 				} else {
 					if lig, ok := lamAlefLigatures[runes[next]]; ok {
 						out = append(out, lig)
+						out = append(out, runes[i+1:next]...)
 						i = next
 						continue
 					}

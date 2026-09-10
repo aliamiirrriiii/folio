@@ -7,7 +7,44 @@ pipeline none of that runs, and Persian output is unreadable.
 Feed upstream a `dir="rtl"` Persian paragraph and every word comes out with
 its letters reversed. `الف` paints as `ﻒﻟﺍ`.
 
-## The cause
+## Current RTL validation (September 2026)
+
+The `rtl` branch now includes the engine changes tested by the local Persian
+PDF fixture suite. These changes extend the initial fixes described below:
+
+- Full paragraph-level UAX #9 levels and ordering, including explicit LTR,
+  isolates, overrides, balanced brackets, dates and numeric separators.
+  Logical context survives wrapped lines and page/list continuations.
+- Arabic joining and mark placement across font/style boundaries; styled
+  combining marks retain their logical identity after bidi reordering.
+  Font fallback preserves bold styling and logical Unicode glyph mappings.
+- RTL HTML surfaces, lists, unequal table columns and borders, justified
+  final lines, continuation widths and spacing. Font/style fragments inside
+  a word stay together, including a terminal period after Persian text.
+- A test-only correction makes malformed CBC padding deterministic; the
+  encryption and decryption implementation is unchanged.
+
+Validation used 22 fixture PDFs containing 28 pages, with every page visually
+reviewed and key cases compared with Chromium using the same fonts. Each of
+22 stdin conversions matched its file-input counterpart in decoded RGB
+pixels. Encoding checks produced 16 pixel matches and passed four rejection
+checks. The complete engine Go suite and HTML wrapper tests passed. The
+Unicode 17 bidi character corpus passed all 91,707 cases. Engine Go/module
+files were compared byte-for-byte with that tested source before committing.
+
+This is a broad regression matrix, not a guarantee for every possible input,
+font or PDF reader. The bundled Noto Naskh fonts do not cover all emoji or
+supplementary symbols. Copy/search behavior involving PDF ActualText still
+varies by reader. Split fragments can repeat a bottom border where Chromium
+uses a different fragment-decoration behavior. The integration repository
+keeps the fixture sources, rendered evidence and detailed validation report.
+
+The bidi core is pinned to `golang.org/x/text` v0.38.0 with its original BSD
+license and provenance in `internal/bidi/`. The existing `v0.10.1-rtl.2` tag
+predates these changes; integrations should pin the validated commit of this
+`rtl` branch through their module replacement.
+
+## The original cause
 
 Arabic was the only complex script still on the rune path.
 
@@ -24,7 +61,10 @@ the shaping is correct and the order is not.
 This fork gives Arabic the pipeline Devanagari already had, then fixes the
 ordering defects that were sitting underneath.
 
-## What changed
+## Initial fixes (through v0.10.1-rtl.2)
+
+These historical notes describe the initial implementation. The paragraph-wide
+resolver above supersedes the earlier run and bracket heuristics.
 
 | Area | Defect |
 |---|---|
@@ -43,9 +83,10 @@ ordering defects that were sitting underneath.
 | `layout/paragraph_split.go` | The unstretched last line of a justified paragraph fell through to the default offset, so every justified Persian paragraph ended with a short line at the left margin. It now sits at the start edge — the right one — unless `text-align-last` says otherwise. |
 | `layout/bidi.go` | `bidi.DefaultDirection(RightToLeft)` is an override in x/text, not a fallback: the embedding level is forced to 1 and P2/P3 never run. Resolving the paragraph from its first strong character disagreed with that ordering whenever a `dir="rtl"` paragraph opened with a Latin word — `NDA: متن` painted the colon at the far right and `NDA` at the far left. An explicit RTL base is now the paragraph direction; LTR still resolves from the text, as x/text offers no override there. |
 
-Non-Arabic rendering is untouched, and upstream's full test suite passes.
+The current branch also changes shared layout paths used by mixed LTR and RTL
+text. The complete Go test suite passes.
 
-## How it is verified
+## Original reading-order harness
 
 Reading rendered bidirectional text to judge it does not work: whatever
 displays the transcription reorders it a second time. Several confident
@@ -69,7 +110,7 @@ that applied to every paragraph and turned `Hello, Folio!` into
 `legal-numbering` examples. No amount of looking at Persian pages would have
 surfaced that.
 
-## Using it
+## Using the previously released tag
 
 The module path is unchanged, so this drops in through a `replace`:
 
@@ -99,6 +140,7 @@ The rest are proposed as a group, since they only make sense together.
 
 ## Licence
 
-Apache 2.0, same as upstream. Copyright 2026 Carlos Munoz and the Folio
-Authors; modifications copyright 2026 Ali Pouladkhan. See `NOTICE` for the
-list of changed files required by section 4(b).
+Apache 2.0, same as upstream, except the explicitly licensed BSD bidi core.
+Copyright 2026 Carlos Munoz and the Folio Authors; modifications copyright
+2026 Ali Pouladkhan. See `NOTICE` for changed files and `internal/bidi/LICENSE`
+for the vendored core's license.

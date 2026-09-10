@@ -5,6 +5,7 @@ package core
 
 import (
 	"bytes"
+	"crypto/aes"
 	"errors"
 	"testing"
 )
@@ -249,14 +250,18 @@ func TestNewDecryptorRejectsHostileDict(t *testing.T) {
 func TestAesCBCDecryptRejectsHostileCiphertext(t *testing.T) {
 	key := make([]byte, 16)
 
-	corrupted, err := aesCBCEncrypt(key, []byte("exactly16 bytes!"))
+	plaintext := []byte("exactly16 bytes!")
+	corrupted, err := aesCBCEncrypt(key, plaintext)
 	if err != nil {
 		t.Fatalf("aesCBCEncrypt: %v", err)
 	}
-	// Flip the last byte: CBC decryption's avalanche effect makes the
-	// last plaintext block effectively random, so the PKCS#7 padding
-	// check almost certainly fails.
-	corrupted[len(corrupted)-1] ^= 0xFF
+	// CBC XORs each decrypted block with the preceding ciphertext block
+	// (or IV). Flip the preceding block's last byte by the known pad length
+	// so the final plaintext byte becomes zero, which PKCS#7 always rejects.
+	// Corrupting the final ciphertext block instead can randomly yield valid
+	// padding, making this rejection test flaky.
+	padLen := byte(aes.BlockSize - len(plaintext)%aes.BlockSize)
+	corrupted[len(corrupted)-aes.BlockSize-1] ^= padLen
 
 	tests := []struct {
 		name string

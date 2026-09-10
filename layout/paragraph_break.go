@@ -5,6 +5,7 @@ package layout
 
 import (
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/carlos7ags/folio/font"
@@ -131,6 +132,7 @@ func breakCJKWords(words []Word) []Word {
 			// Only the first sub-token inherits LineBreak from the original word.
 			if j > 0 {
 				sub.LineBreak = false
+				sub.NoBreakBefore = false
 			}
 			result = append(result, sub)
 		}
@@ -272,6 +274,19 @@ func breakLongWords(words []Word, maxWidth float64) []Word {
 					chunkWidth += w.LetterSpacing * float64(runeLen-1)
 				}
 			}
+			// A styled combining cluster is indivisible even at an
+			// emergency character break. Never leave its marks at the
+			// beginning of the next line without their base.
+			if len(w.arabicSourceMarkStyles) > 0 {
+				for start+runeLen < len(runes) && (unicode.Is(unicode.Mn, runes[start+runeLen]) || unicode.Is(unicode.Me, runes[start+runeLen])) {
+					runeLen++
+				}
+				chunkSource = string(runes[start : start+runeLen])
+				chunkText, chunkGIDs, chunkWidth, _ = shapeChunk(chunkSource)
+				if runeLen > 1 {
+					chunkWidth += w.LetterSpacing * float64(runeLen-1)
+				}
+			}
 			chunk := Word{
 				Text:          chunkText,
 				Width:         chunkWidth,
@@ -290,6 +305,14 @@ func breakLongWords(words []Word, maxWidth float64) []Word {
 				// renderer's /ActualText wrapper would emit the
 				// shaped codepoints, breaking copy/paste recovery.
 				chunk.OriginalText = chunkSource
+			}
+			if len(w.arabicSourceMarkStyles) > 0 {
+				if gids, src, ok := ShapeArabicWithEmbedded(chunkSource, w.Embedded); ok {
+					chunk.GIDs, chunk.GIDRunes = gids, src
+				}
+				chunk.arabicSourceMarkStyles = sliceArabicSourceMarkStyles(w.arabicSourceMarkStyles, start, start+runeLen)
+				chunk.BaselineShift = w.BaselineShift
+				projectArabicMarkStyles(&chunk, false)
 			}
 			result = append(result, chunk)
 			start += runeLen
@@ -337,6 +360,11 @@ func shapedChunkBuilder(w *Word, shaped bool) func(chunkSrc string) (text string
 				return chunkSrc, nil, w.Font.MeasureString(chunkSrc, w.FontSize), true
 			}
 			return "", nil, 0, false
+		}
+		if len(w.arabicSourceMarkStyles) > 0 && w.Embedded != nil {
+			if g, _, ok := ShapeArabicWithEmbedded(chunkSrc, w.Embedded); ok {
+				return chunkSrc, g, w.Embedded.MeasureGIDs(g, w.FontSize), true
+			}
 		}
 		// Indic path — try only if the original word carried GIDs
 		// (i.e. the initial shaper succeeded). The script of the
@@ -449,6 +477,14 @@ func hyphenateWord(w Word, available float64) (part, rest Word, ok bool) {
 func breakAllWords(words []Word, maxWidth float64) []Word {
 	var result []Word
 	for _, w := range words {
+		if len(w.arabicSourceMarkStyles) > 0 {
+			parts := breakLongWords([]Word{w}, 0)
+			if len(parts) > 0 {
+				parts[len(parts)-1].SpaceAfter = w.SpaceAfter
+			}
+			result = append(result, parts...)
+			continue
+		}
 		runes := []rune(w.Text)
 		if len(runes) <= 1 {
 			result = append(result, w)

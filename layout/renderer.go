@@ -336,6 +336,13 @@ func (r *Renderer) drawMarginBoxes(ctx *DrawContext, pageIdx int, margins Margin
 			word.Font = f
 			textWidth = f.MeasureString(text, fontSize)
 		}
+		var words []Word
+		if hasArabicScript([]rune(text)) {
+			run := TextRun{Text: text, Font: word.Font, Embedded: word.Embedded, FontSize: fontSize, Color: textColor}
+			words, _ = NewStyledParagraph(run).measureWords(contentWidth)
+			words, _ = resolveLineBidi(words, DirectionAuto)
+			textWidth = lineWidth(words)
+		}
 		resName := registerFont(ctx.Page, word)
 
 		var x, y float64
@@ -368,19 +375,23 @@ func (r *Renderer) drawMarginBoxes(ctx *DrawContext, pageIdx int, margins Margin
 		if r.tagged {
 			ctx.Stream.BeginArtifact()
 		}
-		setFillColor(ctx.Stream, textColor)
-		ctx.Stream.BeginText()
-		ctx.Stream.SetFont(resName, fontSize)
-		ctx.Stream.MoveText(x, y)
-		if box.Embedded != nil {
-			// Embedded fonts require Identity-H GID encoding; route through
-			// the shared embedded-word drawer so glyph subsetting is recorded
-			// via EncodeString. Raw ShowText is only valid for standard fonts.
-			drawWordEmbedded(ctx.Stream, word)
+		if words != nil {
+			drawTextLine(*ctx, words, x, y, contentWidth, AlignLeft, true)
 		} else {
-			ctx.Stream.ShowText(text)
+			setFillColor(ctx.Stream, textColor)
+			ctx.Stream.BeginText()
+			ctx.Stream.SetFont(resName, fontSize)
+			ctx.Stream.MoveText(x, y)
+			if box.Embedded != nil {
+				// Embedded fonts require Identity-H GID encoding; route through
+				// the shared embedded-word drawer so glyph subsetting is recorded
+				// via EncodeString. Raw ShowText is only valid for standard fonts.
+				drawWordEmbedded(ctx.Stream, word)
+			} else {
+				ctx.Stream.ShowText(text)
+			}
+			ctx.Stream.EndText()
 		}
-		ctx.Stream.EndText()
 		if r.tagged {
 			ctx.Stream.EndMarkedContent()
 		}

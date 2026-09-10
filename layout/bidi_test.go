@@ -92,16 +92,15 @@ func TestBidiMixed_RTLBase(t *testing.T) {
 }
 
 func TestBidiExplicitLTR_OnHebrew(t *testing.T) {
-	// Hebrew text with explicit LTR direction. The first strong char
-	// is Hebrew (RTL), but LTR default means the paragraph fallback is
-	// LTR. Since Hebrew chars are strong RTL, they still resolve to RTL
-	// embedding — so the words still reverse within the RTL run.
-	words := makeWords("\u05E9\u05DC\u05D5\u05DD", "\u05E2\u05D5\u05DC\u05DD")
-	_, dir := resolveLineBidi(words, DirectionLTR)
-	// First strong char is RTL, so resolved direction is RTL regardless
-	// of the LTR fallback.
-	if dir != DirectionRTL {
-		t.Errorf("direction: got %v, want RTL (first strong is Hebrew)", dir)
+	// Explicit LTR fixes the paragraph base, while the Hebrew run still
+	// reads right to left inside that paragraph.
+	words := makeWords("שלום", "עולם")
+	visual, dir := resolveLineBidi(words, DirectionLTR)
+	if dir != DirectionLTR {
+		t.Errorf("direction: got %v, want explicit LTR", dir)
+	}
+	if len(visual) != 2 || visual[0].Text != painted("עולם") || visual[1].Text != painted("שלום") {
+		t.Errorf("Hebrew run has incorrect visual order: %v", wordTexts(visual))
 	}
 }
 

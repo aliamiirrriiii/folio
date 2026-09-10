@@ -47,7 +47,7 @@ func (p *Paragraph) wrapWords(words []Word, maxWidth float64) [][]Word {
 		}
 		spaceW := words[i-1].SpaceAfter
 		candidate := lw + spaceW + words[i].Width
-		if candidate > effectiveWidth && lineStart < i {
+		if !words[i].NoBreakBefore && candidate+unbreakableFollowingWidth(words, i) > effectiveWidth && lineStart < i {
 			lines = append(lines, slices.Clone(words[lineStart:i]))
 			lineStart = i
 			lw = words[i].Width
@@ -190,4 +190,14 @@ func truncateWithEllipsis(line Line, maxWidth float64) Line {
 	line.Words = words
 	line.Width = lineWidth(words)
 	return line
+}
+
+// Include the rest of a logical word before deciding whether its first
+// styled fragment fits. Looking only at one fragment strands punctuation.
+func unbreakableFollowingWidth(words []Word, at int) float64 {
+	var width float64
+	for i := at + 1; i < len(words) && words[i].NoBreakBefore && !words[i].LineBreak; i++ {
+		width += words[i-1].SpaceAfter + words[i].Width
+	}
+	return width
 }

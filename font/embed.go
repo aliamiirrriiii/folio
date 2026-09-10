@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/carlos7ags/folio/core"
+	"golang.org/x/text/unicode/norm"
 )
 
 // EmbeddedFont tracks which glyphs of a Face have been used in a document
@@ -343,14 +344,18 @@ func (ef *EmbeddedFont) buildToUnicodeCMap() string {
 
 		fmt.Fprintf(&b, "%d beginbfchar\n", len(chunk))
 		for _, m := range chunk {
-			if m.r <= 0xFFFF {
-				fmt.Fprintf(&b, "<%04X> <%04X>\n", m.gid, m.r)
-			} else {
-				// Encode as UTF-16 surrogate pair for non-BMP characters
-				// (CJK Extension B-F, emoji, etc.).
-				hi, lo := utf16Surrogates(m.r)
-				fmt.Fprintf(&b, "<%04X> <%04X%04X>\n", m.gid, hi, lo)
+			fmt.Fprintf(&b, "<%04X> <", m.gid)
+			for _, r := range glyphUnicodeText(m.r) {
+				if r <= 0xFFFF {
+					fmt.Fprintf(&b, "%04X", r)
+				} else {
+					// A bfchar destination is a UTF-16BE string, including
+					// surrogate pairs and multiple characters per ligature.
+					hi, lo := utf16Surrogates(r)
+					fmt.Fprintf(&b, "%04X%04X", hi, lo)
+				}
 			}
+			b.WriteString(">\n")
 		}
 		b.WriteString("endbfchar\n")
 	}
@@ -361,6 +366,21 @@ func (ef *EmbeddedFont) buildToUnicodeCMap() string {
 	b.WriteString("end\n")
 
 	return b.String()
+}
+
+// glyphUnicodeText removes Arabic presentation shaping from extraction.
+// The Arabic shaper represents lam-alef with a Presentation Forms ligature;
+// mapping that glyph back to U+FEFB makes searching for ordinary "لا" fail
+// in consumers that read ToUnicode instead of ActualText. A PDF bfchar may
+// map one glyph to several Unicode characters, in logical reading order.
+// Restrict compatibility normalization to Arabic presentation forms so
+// unrelated source characters (e.g. Latin mathematical symbols) retain
+// their original Unicode semantics.
+func glyphUnicodeText(r rune) string {
+	if r >= 0xFB50 && r <= 0xFDFF || r >= 0xFE70 && r <= 0xFEFC {
+		return norm.NFKC.String(string(r))
+	}
+	return string(r)
 }
 
 // utf16Surrogates returns the high and low surrogate pair for a non-BMP
